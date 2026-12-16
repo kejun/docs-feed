@@ -5,11 +5,454 @@
   <subtitle>技术日报、技术文章与 AI 产品创意</subtitle>
   <link href="https://raw.githubusercontent.com/kejun/docs-feed/main/releases.atom" rel="self" type="application/atom+xml" />
   <link href="https://github.com/kejun/docs-feed" rel="alternate" type="text/html" />
-  <updated>2026-12-15T00:04:46Z</updated>
+  <updated>2026-12-16T01:53:15Z</updated>
   <author>
     <name>kejun</name>
     <uri>https://github.com/kejun</uri>
   </author>
+  <entry>
+    <id>https://github.com/kejun/blogpost/blob/main/2026-12-16-go-binary-bloat-reflection-dce.md</id>
+    <title>[技术文章] 87 MB 的 Hello World：Go 链接器、反射与 LLM SDK 的体积账</title>
+    <link href="https://github.com/kejun/blogpost/blob/main/2026-12-16-go-binary-bloat-reflection-dce.md" rel="alternate" type="text/html" />
+    <published>2026-12-16T00:16:51Z</published>
+    <updated>2026-12-16T01:53:15Z</updated>
+    <category term="kejun/blogpost" label="技术文章" />
+    <summary type="text">87 MB 的 Hello World：Go 链接器、反射与 LLM SDK 的体积账 2026 年 12 月 15 日，Joseph Liu 发在个人博客上的《The Anthropic and OpenAI SDKs blew up my Go binary size by 75 MB》登上 Hacker News 首页（截至我写作时的 12 月 16 日上午，154 分、96 条评论）。他的故事很简单：一个只做基础 LLM 调用的小 Go 项目，编译产物超过 100 MB，其中 75 MB 来自 Anthropic 和 OpenAI 的官方 Go SDK。 比帖子本身更值得记一笔的是后续…</summary>
+    <content type="html">&lt;h1&gt;87 MB 的 Hello World：Go 链接器、反射与 LLM SDK 的体积账&lt;/h1&gt;
+&lt;p&gt;2026 年 12 月 15 日，Joseph Liu 发在个人博客上的《The Anthropic and OpenAI SDKs blew up my Go binary size by 75 MB》登上 Hacker News 首页（截至我写作时的 12 月 16 日上午，154 分、96 条评论）。他的故事很简单：一个只做基础 LLM 调用的小 Go 项目，编译产物超过 100 MB，其中 75 MB 来自 Anthropic 和 OpenAI 的官方 Go SDK。&lt;/p&gt;
+&lt;p&gt;比帖子本身更值得记一笔的是后续：OpenAI 的 API 工程师 justinblat 当天就在 HN 评论区露面，承认&amp;quot;你说得对&amp;quot;，并甩出两个提交——先砍掉 20%，再说&amp;quot;这里还有 10%&amp;quot;（&lt;a href="https://github.com/openai/openai-go/pull/1411"&gt;PR #1411&lt;/a&gt;，12 月 15 日 21:44 UTC 合并）。一个前端时代的老话题（&amp;quot;你的 bundle 为什么这么大&amp;quot;）换了个语言重新上演，而且是在 AI 基础设施这个最不应该忽视分发的场景里。&lt;/p&gt;
+&lt;p&gt;HN 上吵得最凶的其实不是技术，是态度：有人贴出&amp;quot;我用 4,331 行代码直接调 7 家 API，只增加 0.2 MB&amp;quot;，有人说&amp;quot;这就是 vibecoding 文化不在乎体积的又一个例证&amp;quot;。但真正有意思的是技术层的问题——&lt;strong&gt;为什么 Go 的死代码消除（DCE）救不了它&lt;/strong&gt;。这个问题在帖子里被解释了一半，另一半我花了几个小时动手测，结果和我想的不太一样。&lt;/p&gt;
+&lt;p&gt;本文做三件事：&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;把帖子的数字放到我自己的机器上复现，给出一组可核对的构建对照表；&lt;/li&gt;
+&lt;li&gt;把体积来源拆成三层机制，并指出一个我没料到的事实：&lt;strong&gt;&amp;quot;你把什么对象传给模板&amp;quot;在很多情况下根本不重要，重要的是你有没有把模板引擎链接进来&lt;/strong&gt;；&lt;/li&gt;
+&lt;li&gt;给出可落地的处置顺序——包括为什么 &lt;code&gt;-ldflags=&amp;quot;-s -w&amp;quot;&lt;/code&gt; 只是把问题砍掉三分之一。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;所有实验环境：Go 1.24.5 linux/amd64，2 vCPU / 7 GB 内存，&lt;code&gt;CGO_ENABLED&lt;/code&gt; 默认，无 &lt;code&gt;-trimpath&lt;/code&gt;，模块 &lt;code&gt;github.com/anthropics/anthropic-sdk-go v1.84.0&lt;/code&gt;、&lt;code&gt;github.com/openai/openai-go/v4 v4.9.0&lt;/code&gt;（v1 分支对照用 &lt;code&gt;v1.12.0&lt;/code&gt;），构建日期 2026-12-16。所有数字都是我这台机器上的单次构建实测，不是文档抄录。&lt;/p&gt;
+&lt;h2&gt;先把坐标系立起来&lt;/h2&gt;
+&lt;p&gt;&amp;quot;75 MB&amp;quot;这个数字如果没有锚点，很容易被当成博主的机器问题。所以我先从最小的东西开始，一级一级往上堆，每一步只加一个变量：&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;构建内容&lt;/th&gt;
+&lt;th&gt;默认构建&lt;/th&gt;
+&lt;th&gt;&lt;code&gt;-ldflags=&amp;quot;-s -w&amp;quot;&lt;/code&gt;&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;fmt.Println(&amp;quot;hi&amp;quot;)&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;2.20 MB&lt;/td&gt;
+&lt;td&gt;1.43 MB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;&lt;code&gt;net/http&lt;/code&gt; 直接 POST &lt;code&gt;/v1/messages&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;8.59 MB&lt;/td&gt;
+&lt;td&gt;5.82 MB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;+ &lt;code&gt;anthropic-sdk-go v1.84.0&lt;/code&gt;（一次 &lt;code&gt;Messages.New&lt;/code&gt;）&lt;/td&gt;
+&lt;td&gt;17.28 MB&lt;/td&gt;
+&lt;td&gt;11.57 MB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;只用 &lt;code&gt;openai-go v4.9.0&lt;/code&gt;（一次 Chat Completions）&lt;/td&gt;
+&lt;td&gt;32.19 MB&lt;/td&gt;
+&lt;td&gt;21.56 MB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;两个 SDK 都在（各一次调用）&lt;/td&gt;
+&lt;td&gt;43.67 MB&lt;/td&gt;
+&lt;td&gt;—&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;两个 SDK + &lt;code&gt;html/template&lt;/code&gt; 渲染一个页面&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;87.49 MB&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;59.94 MB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;只用 &lt;code&gt;aws-sdk-go-v2&lt;/code&gt; 的 S3 &lt;code&gt;ListBuckets&lt;/code&gt;&lt;/td&gt;
+&lt;td&gt;14.52 MB&lt;/td&gt;
+&lt;td&gt;9.86 MB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;几个立刻能读出来的结论：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;SDK 的成本已经超过 HTTP 客户端本身&lt;/strong&gt;。裸 &lt;code&gt;net/http&lt;/code&gt; 的 8.59 MB 里有大约 6 MB 是 TLS + HTTP/2 + 证书池，而这些 SDK 在它之上又叠了 8.7 MB（Anthropic）和 23.6 MB（OpenAI v4）。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;-s -w&lt;/code&gt; 不是答案&lt;/strong&gt;。它剥掉的是符号表和 DWARF，87.49 MB 变 59.94 MB——只减少了 31%，剩下接近 60 MB 全是真代码。人们习惯性把它当&amp;quot;瘦身开关&amp;quot;，但在这个量级上它只是把症状从&amp;quot;能看懂的臃肿&amp;quot;变成&amp;quot;看不懂的臃肿&amp;quot;。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;AWS SDK 并不无辜，只是小一号&lt;/strong&gt;。作者的帖子里说 AWS 的 Go SDK &amp;quot;也很大，但为基础功能拉进来的没这么多&amp;quot;。在我的测试里，S3 一个 &lt;code&gt;ListBuckets&lt;/code&gt; 就 14.52 MB，和 Anthropic SDK 的 17.28 MB 同一量级。所以这不是&amp;quot;LLM 厂商特别烂&amp;quot;，而是&lt;strong&gt;大而全的生成式 SDK + Go 的链接模型&lt;/strong&gt;共同制造的必然结果，只是 OpenAI v4 把这个必然性推到了极端（32.19 MB 一个文件）。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;顺带确认一下帖子的&amp;quot;构建要 2 GB&amp;quot;这条：我这里两个 SDK 合计的模块缓存 519 MB、构建缓存 446 MB，冷构建 Anthropic-only 用了 80 秒。数字和他的 2 GB 不同，但性质一致——为了编译一个 hello world，你机器上悄无声息地多了一 GB 的东西。&lt;/p&gt;
+&lt;h2&gt;机制一：链接器对反射的&amp;quot;保守投降&amp;quot;&lt;/h2&gt;
+&lt;p&gt;Go 的链接器确实会做死代码消除：从 &lt;code&gt;main.main&lt;/code&gt; 出发标记可达符号，删掉没人引用的函数和数据。这套机制在纯静态调用的代码里工作得很好——上面的表里，&lt;code&gt;anthropic-sdk-go&lt;/code&gt; 有 148,023 行、227 个文件，只调用了一次 &lt;code&gt;Messages.New&lt;/code&gt;，最终只增加了 8.7 MB，说明 99% 的服务类型都被正常丢掉了。&lt;/p&gt;
+&lt;p&gt;问题出在反射。&lt;code&gt;reflect.Value.MethodByName&lt;/code&gt; 允许你用&lt;strong&gt;运行时的字符串&lt;/strong&gt;拿到一个方法：&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;func (v Value) MethodByName(name string) Value
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;字符串一进参数，编译器就无从知道你到底会调哪个方法。链接器于是只能做最保守的假设：&lt;strong&gt;凡是导出方法，一律保留&lt;/strong&gt;。博文作者说这条限制&amp;quot;写在 MethodByName 的文档里&amp;quot;；我在 Go 1.24.5 的 &lt;code&gt;src/reflect/value.go&lt;/code&gt; 注释和 &lt;code&gt;go doc reflect.Value.MethodByName&lt;/code&gt; 里都没有找到对应文字，所以这条我不当作&amp;quot;官方承诺&amp;quot;引用，只以实测为准（下面的对照实验会给出具体数字）。可以确认的是社区共识：HN 评论区里 masklinn 的总结很到位——&amp;quot;只要有任何一处反射，你的 DCE 就完了。&amp;quot;&lt;/p&gt;
+&lt;p&gt;也就是说，SDK 的体积不是&amp;quot;用多少拿多少&amp;quot;，而是&lt;strong&gt;由链接器是否愿意相信你的程序决定的&lt;/strong&gt;。一旦程序里出现一个运行时可变的 &lt;code&gt;MethodByName&lt;/code&gt;，整个可达类型集合上的导出方法就都变成了&amp;quot;可能被调用&amp;quot;。这是 Go 版本的、更粗暴的 tree-shaking 失效。&lt;/p&gt;
+&lt;h2&gt;机制二：&lt;code&gt;html/template&lt;/code&gt; 是那个把闸门打开的人&lt;/h2&gt;
+&lt;p&gt;帖子里最精彩的观察在这里：作者的项目根本没有直接 import &lt;code&gt;reflect&lt;/code&gt;，他用的是标准库的 &lt;code&gt;html/template&lt;/code&gt; 写静态页面。而 &lt;code&gt;text/template/exec.go&lt;/code&gt; 第 704 行是这么取模板字段/方法的：&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;// text/template/exec.go:704（Go 1.24.5 源码）
+if method := ptr.MethodByName(fieldName); method.IsValid() {
+    return s.evalCall(dot, method, false, node, fieldName, args, final)
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;fieldName&lt;/code&gt; 来自模板文本（&lt;code&gt;{{.Foo}}&lt;/code&gt;），编译期完全未知。于是&lt;strong&gt;任何链接了 &lt;code&gt;html/template&lt;/code&gt; 或 &lt;code&gt;text/template&lt;/code&gt; 的二进制，全局都背上这条约束&lt;/strong&gt;。这是典型的&amp;quot;依赖的传递性代价&amp;quot;：你没有选择反射，你的依赖替你选了。&lt;/p&gt;
+&lt;p&gt;我把它做成一个干净的对照：同一份代码，模板里只渲染字符串，链接结果 49.04 MB 和 49.05 MB——&lt;strong&gt;几乎没有差别&lt;/strong&gt;（这是 v1.12.0 SDK 下的数据）。也就是说，我在这个方向上最初的假设——&amp;quot;只要不把 &lt;code&gt;*openai.Client&lt;/code&gt; 传进模板数据就没问题&amp;quot;——在那种配置下是错的。原因不在模板，在&amp;quot;链接进了模板引擎&amp;quot;。&lt;/p&gt;
+&lt;h2&gt;机制三：谁让类型变成可达的？&lt;code&gt;init()&lt;/code&gt; 里的 union 注册&lt;/h2&gt;
+&lt;p&gt;但是换成 &lt;code&gt;openai-go v4.9.0&lt;/code&gt; 之后，同一组对照出现了不同结果：&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;配置（v4.9.0 + anthropic v1.84.0）&lt;/th&gt;
+&lt;th&gt;体积&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;两个 SDK，不用模板&lt;/td&gt;
+&lt;td&gt;43.67 MB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;两个 SDK + 模板，但模板只渲染字符串&lt;/td&gt;
+&lt;td&gt;50.48 MB&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;两个 SDK + 模板，把 &lt;code&gt;*Client&lt;/code&gt; 传进模板数据&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;87.49 MB&lt;/strong&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;这次差出了 37 MB。为什么 v1 和 v4 的答案不一样？答案是&lt;strong&gt;&amp;quot;可达类型&amp;quot;的集合有多大&lt;/strong&gt;。&lt;/p&gt;
+&lt;p&gt;看 OpenAI SDK 的生成代码，&lt;code&gt;chatcompletion.go:438&lt;/code&gt; 有这么一段：&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;func init() {
+    apijson.RegisterUnion[ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion](
+        &amp;quot;type&amp;quot;,
+        apijson.Discriminator[ChatCompletionContentPartTextParam](&amp;quot;text&amp;quot;),
+        apijson.Discriminator[ChatCompletionContentPartRefusalParam](&amp;quot;refusal&amp;quot;),
+    )
+}
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;这是为了 JSON 反序列化时按 &lt;code&gt;type&lt;/code&gt; 字段分派而生成的注册代码。&lt;code&gt;func init()&lt;/code&gt; 是 Go 的魔法函数，&lt;strong&gt;包被导入就一定会执行&lt;/strong&gt;。它在运行时把类型参数、判别器和变体类型登记进全局表——这意味着这些类型在运行时是&amp;quot;活&amp;quot;的，链接器不能删。我在 v1.12.0 里数了 24 处 &lt;code&gt;RegisterUnion&lt;/code&gt; 调用、16 个文件里带 &lt;code&gt;init()&lt;/code&gt;：&lt;strong&gt;整个 SDK 的类型体系在程序启动时就已经全部可达&lt;/strong&gt;，模板的 &lt;code&gt;MethodByName&lt;/code&gt; 只是把这条可达性兑现成了方法表。&lt;/p&gt;
+&lt;p&gt;v4 里这层注册的形态变了，类型不再天然全局可达，于是&amp;quot;你把 &lt;code&gt;*Client&lt;/code&gt; 塞进模板数据&amp;quot;这件事才真正开始起作用：模板能反射到 &lt;code&gt;openai.Client&lt;/code&gt; 上的任何导出方法，从而把一大片服务类型拖成可达，连同它们的导出方法一起。实测符号数：v4-only 时 &lt;code&gt;openai-go/v4&lt;/code&gt; 相关符号 35,736 个，加上模板后 67,626 个；Anthropic 从 16,342 涨到 36,577。两个 SDK 的 562 个 &lt;code&gt;(*XxxService).*&lt;/code&gt; 服务方法（如 &lt;code&gt;BatchService.Cancel&lt;/code&gt;、&lt;code&gt;AudioSpeechService.New&lt;/code&gt;）全部在列——实际只调用了其中一个。&lt;/p&gt;
+&lt;h2&gt;SDK 侧的那笔账：生成代码把&amp;quot;共享&amp;quot;写成了&amp;quot;复制&amp;quot;&lt;/h2&gt;
+&lt;p&gt;把体积全归给链接器，对 SDK 作者不公平；但反过来，把责任全推给&amp;quot;生成器&amp;quot;也不对。OpenAI 那位工程师给出的修复很说明问题。&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://github.com/openai/openai-go/pull/1411"&gt;PR #1411&lt;/a&gt; 的标题是《fix(api): reduce binary size when encoding request objects》，描述只有一段话值得抄下来：请求类型改为把&lt;strong&gt;共享的元数据&lt;/strong&gt;传给 &lt;code&gt;param.MarshalObject&lt;/code&gt;，让 Go 能跨请求类型复用同一个编码器。我的 &lt;code&gt;openai-go v4.9.0&lt;/code&gt; 基线已包含第一轮体积优化 &lt;a href="https://github.com/openai/openai-go/releases/tag/v4.9.0"&gt;#1410&lt;/a&gt;。#1411 的数据来自维护者用 Go 1.26.8 / 1.27.0、禁用 CGO 并剥离符号和调试信息后编译的 Responses 示例，对照版本也是 v4.9.0：Go 1.26.8 下从 21,938,338 字节降到 19,828,898 字节（−9.62%），Go 1.27.0 下减少 8.86%。这两个比例不能直接套到我的双 SDK 构建。&lt;/p&gt;
+&lt;p&gt;注意这里的关键词：&lt;strong&gt;&amp;quot;复用同一个编码器&amp;quot;&lt;/strong&gt;。生成式 SDK 的默认写法是&amp;quot;每个请求类型生成一套自己的序列化逻辑/元数据&amp;quot;，因为生成器只看单个类型，不看全局。于是 N 个请求类型就产生 N 份几乎相同的元数据，而且每一份都在 &lt;code&gt;init&lt;/code&gt; 或包级变量里被引用——&lt;strong&gt;既是体积，又是可达性&lt;/strong&gt;。这不是 LLM SDK 独有的病，但 LLM API 的类型宇宙（工具调用、多模态、流式事件、批处理、agent session、视频缓存断点……）长得离谱：Anthropic v1.84.0 有 227 个非测试 &lt;code&gt;.go&lt;/code&gt; 文件、148,023 行，OpenAI v1.12.0 有 94 个文件、50,060 行。在这种规模下，&amp;quot;每个类型复制一份&amp;quot;就变成了几十兆。&lt;/p&gt;
+&lt;p&gt;同一方向上还有 Anthropic 侧的一个开放问题：PR &lt;a href="https://github.com/anthropics/anthropic-sdk-go/pull/373"&gt;#373&lt;/a&gt;（2026-06-19 创建，截至 12-16 仍是 open），讲的是每层嵌套类型都自己实现 &lt;code&gt;MarshalJSON&lt;/code&gt;、逐层整棵子树复制 buffer，导致 8 MiB 的 base64 附件实际分配约 58 MB。这是&lt;strong&gt;运行时内存&lt;/strong&gt;的问题，不是二进制体积，但根因是同一个：生成的类型各自为政，共享不了。&lt;/p&gt;
+&lt;p&gt;所以把这三层串起来看：&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;可达类型多（&lt;code&gt;init&lt;/code&gt; 注册 + 模板反射）× 每个类型的方法与元数据多（生成器不共享）= 二进制体积。&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;p&gt;任何单一变量下降一点，效果都很有限；三个一起作用于同一个方向，才有 87 MB 这种结果。&lt;/p&gt;
+&lt;h2&gt;那怎么办：按&amp;quot;代价/收益&amp;quot;排序的处置表&lt;/h2&gt;
+&lt;p&gt;我把能想到的手段按实测收益从高到低排了一遍。所有数字都来自上面的同一台机器。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;1. 别把 SDK Client 传给模板（同一二进制减 37.01 MB）&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;我保留了两个 SDK 和模板引擎，只把传给模板的 &lt;code&gt;*Client&lt;/code&gt; 换成字符串数据。同一个二进制从 87.49 MB 降到 50.48 MB，仍高于不使用模板的 43.67 MB。如果还要隔离模板引擎与 SDK，可以考虑拆成两个构建产物；这次没有测量拆分后的总体积。拆分时，渲染 HTML 的二进制不要 import SDK；调 LLM 的二进制不要 import &lt;code&gt;html/template&lt;/code&gt;（也不要用任何&amp;quot;通用反射&amp;quot;框架：&lt;code&gt;text/template&lt;/code&gt;、表单绑定库、部分 ORM/DI 容器、某些校验库都有同样效果；我实测 &lt;code&gt;text/template&lt;/code&gt; 与 &lt;code&gt;html/template&lt;/code&gt; 的 v1 结果分别是 48.70 MB 和 49.04 MB，差别可以忽略）。&lt;/p&gt;
+&lt;p&gt;如果你必须在一个进程里同时提供页面和 LLM 调用，用代码生成型模板（如 &lt;code&gt;templ&lt;/code&gt; 这类把模板编译成静态方法调用的方案），它是普通函数调用，不破坏 DCE。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;2. 直接用 &lt;code&gt;net/http&lt;/code&gt;（−35 MB，但要自己付工程费）&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;8.59 MB 对 43.67 MB。HN 上 Alexander9 说他的 agent harness 用 4,331 行手写 HTTP 支持了 7 家 provider、只增加 0.2 MB。这条路在&amp;quot;只做 chat completion&amp;quot;的场景里非常划算；代价是你得自己处理那些 OpenAI 工程师在评论里点名的麻烦：SSE 流在中途中断并返回 200 之后要如何续、multipart 混着 JSON 和二进制与多种 MIME 怎么拼、并行 tool call 的增量参数怎么拼接、WebSocket 上用户打断模型输出时怎么收尾。这些不是&amp;quot;多写点 if/else&amp;quot;，是各自都值得一篇 type-safe 设计文档的状态机。&lt;strong&gt;如果一家厂商的 API 里你只用了 3% 的字段，别为 97% 的类型付费&lt;/strong&gt;——这是判断该不该用 SDK 的真正标尺，而不是&amp;quot;官方 SDK 更可靠&amp;quot;这种口号。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;3. 推动 SDK 瘦身（这一轮实测收益 10%–20%）&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;OpenAI 的两次优化说明这条路能走。第一轮已包含在我的 v4.9.0 基线中，第二轮的缩减比例来自上面的 Responses 示例。他们的工程师还提到一个方向：&amp;quot;只做 Responses API 的独立包，让它非常小&amp;quot;。这种&amp;quot;按端点拆包&amp;quot;的思路比&amp;quot;每个请求类型共享编码器&amp;quot;更根治，因为它解决的是可达性问题：&lt;strong&gt;导入的包越小，被 &lt;code&gt;init&lt;/code&gt; 和类型宇宙绑住的东西就越少&lt;/strong&gt;。作为使用者，能做的就是保持依赖更新——以及像帖子作者那样，把可复现的数字发出来。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;4. &lt;code&gt;-ldflags=&amp;quot;-s -w&amp;quot;&lt;/code&gt;（−31%，但别指望它）&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;87.49 → 59.94 MB。可以叠加，但它只是剥调试信息；如果目标是&amp;quot;下载体积&amp;quot;，它在 CI 里是免费的一步，如果目标是&amp;quot;理解为什么大&amp;quot;，它只会让问题更难诊断（符号没了，&lt;code&gt;go tool nm&lt;/code&gt; 也看不到谁在贡献体积）。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;5. 换思路：把消耗翻译成&amp;quot;你的用户下载了多少&amp;quot;&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;HN 上有一条评论值得所有做桌面工具的人抄进设计文档：Juggler 的作者说他同时装了 OpenAI、Anthropic、Gemini 和若干臃肿依赖，全平台下载体积仍压到 30 MB 左右。这说明&lt;strong&gt;体积预算是一个可以被当作需求管理的指标&lt;/strong&gt;，和 bundle size budget 一样：在 CI 里设阈值、超过就失败，比事后写博客有效得多。&lt;/p&gt;
+&lt;h2&gt;为什么值得认真对待：这不是&amp;quot;抠门&amp;quot;&lt;/h2&gt;
+&lt;p&gt;HN 上有一条略带嘲讽的评论意外地说到了点子上：安卓/Node 生态里，75 MB 的增量不会有人写博客；一个 Go 开发者却为此写了长文。这个反应本身揭示了 Go 社区长期持有的一个默认契约——&lt;strong&gt;单个二进制应该小、可静态分发、没有运行时依赖&lt;/strong&gt;。Go 之所以被大量用于 CLI、agent、边缘和开发者工具，恰恰是这个契约支撑的。&lt;/p&gt;
+&lt;p&gt;LLM SDK 正在单方面撕毁这个契约。而且它发生在最不该发生的产品上：&lt;strong&gt;如果你在写一个 agent/CLI，你的二进制很可能要放进别人的容器里、塞进 CI 的缓存层、被桌面应用一起打包&lt;/strong&gt;。体积从&amp;quot;品味问题&amp;quot;变成&amp;quot;分发成本问题&amp;quot;，再变成&amp;quot;别人是否愿意用你&amp;quot;的问题。OpenAI 工程师在评论里讲的另一面也很中肯：SDK 的价值在于处理 SSE 半截流、并行 tool call 的增量拼接、multipart 混合类型这些&amp;quot;协议里的脏活&amp;quot;，以及提供一份&lt;strong&gt;带类型的领域知识&lt;/strong&gt;（类型 + 文档字符串 + 示例，对 agent 尤其重要——agent 读类型就是读 Spec）。这是真实的、不该被&amp;quot;我手写 4000 行&amp;quot;轻易抹平的收益。&lt;/p&gt;
+&lt;p&gt;所以他给的解法方向并不是&amp;quot;别用 SDK&amp;quot;，而是&amp;quot;让 SDK 的体积与其收益相称&amp;quot;。这个立场我很认同，但我还想补一句：&lt;strong&gt;如果一份 SDK 的默认构建会让导入者的产物翻倍，那这个 SDK 还没有达到&amp;quot;可以推荐给别人&amp;quot;的工程标准&lt;/strong&gt;。类型安全是优点，包体积是义务。&lt;/p&gt;
+&lt;p&gt;还有一层容易被忽略：这次事件里，双方在同一个下午完成了&amp;quot;发现问题→回应→修复→给出下一步方向&amp;quot;的完整闭环，全部发生在公开的 HN 评论区和 GitHub PR 上。对一个 12 月 15 日发布的 SDK（v4.9.0 就是当天 20:29 UTC 发出来的）来说，这种响应速度是加分项。相比&amp;quot;我的 SDK 很干净&amp;quot;的自我描述，&lt;strong&gt;可观测、可复现、可被外部提交数值的证据链&lt;/strong&gt;才是 AI 基础设施时代真正的信任来源。&lt;/p&gt;
+&lt;h2&gt;动手检查清单&lt;/h2&gt;
+&lt;p&gt;如果你怀疑自己的 Go 二进制也中了同样的招，按下面顺序查，一条命令能拿到答案：&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;# 1. 体积构成：谁在贡献符号数（大数字通常一眼可见）
+go tool nm -size ./app | sort -k2 -nr | head -20
+
+# 2. 某个 SDK 被链接了多少符号；以及方法表里有多少 Service 方法
+go tool nm ./app | grep -c &amp;#x27;openai-go&amp;#x27;
+go tool nm ./app | grep -oE &amp;#x27;\(\*[A-Za-z0-9_]+Service\)\.[A-Za-z0-9_]+&amp;#x27; | sort -u | wc -l
+
+# 3. 确认反射是否被链接（html/template、text/template、校验库…）
+go tool nm ./app | grep -c &amp;#x27;text/template&amp;#x27;
+
+# 4. 检查 init 是否大面积注册类型（在模块缓存里搜）
+grep -rc &amp;#x27;func init()&amp;#x27; $(go env GOMODCACHE)/github.com/openai/openai-go/v4@v4.9.0 --include=&amp;#x27;*.go&amp;#x27; | grep -v &amp;#x27;:0&amp;#x27;
+
+# 5. 做对照构建：临时把模板调用注释掉，比较体积差
+go build -o /tmp/a ./cmd/app &amp;amp;&amp;amp; go build -tags=notemplates -o /tmp/b ./cmd/app &amp;amp;&amp;amp; ls -l /tmp/a /tmp/b
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;第 5 步是整个方法论的核心：&lt;strong&gt;不要猜，做差&lt;/strong&gt;。我上面所有结论都是&amp;quot;同一份代码、只改一个变量、比两次 &lt;code&gt;ls -l&lt;/code&gt;&amp;quot;得来的；帖子里作者也是先怀疑到 SDK，再临时移除 &lt;code&gt;html/template&lt;/code&gt; 观察 25→8 MB、51→25 MB 的变化。体积问题和性能问题一样，只有 ablation 才算证据。顺手记住两个给别人复现时必备的变量：Go 版本（&lt;code&gt;go version&lt;/code&gt;）、&lt;code&gt;CGO_ENABLED&lt;/code&gt;、模块版本与 commit、以及是否带 &lt;code&gt;-s -w&lt;/code&gt;——没有这四项，两个数字不可比。我和 OpenAI 的 PR 数字就对不齐（他们 21.9 MB / 我 32.19 MB，Go 1.26/1.27 vs 我的 1.24.5、他们用 Responses 示例、我用 Chat Completions），这不是谁在撒谎，只是环境不同。&lt;/p&gt;
+&lt;h2&gt;一个更一般的问题&lt;/h2&gt;
+&lt;p&gt;最后跳出 Go。这次事件的结构是普遍的：&lt;strong&gt;语言的静态优化边界 + 库的动态灵活性&lt;/strong&gt;。Python 里是 import 时间和内存（一个 &lt;code&gt;import anthropic&lt;/code&gt; 拉进来多少依赖）；JS 里是 package 的默认出口；Rust 里是 serde 派生出的每个类型一份 impl 带来的编译时间和代码量；Go 里是反射杀死 DCE。只要&amp;quot;类型宇宙&amp;quot;以生成代码的方式线性增长，而链接器只能在&amp;quot;相信静态信息&amp;quot;和&amp;quot;保守保留&amp;quot;之间二选一，这类账就会以不同形态反复出现。&lt;/p&gt;
+&lt;p&gt;对 SDK 作者，三句话总结这次教训：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;类型可以被共享就不要被复制&lt;/strong&gt;（PR #1411 的 Responses 示例缩小了约 9%–10%）；&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;init()&lt;/code&gt; 是体积的黑洞&lt;/strong&gt;，它能 undo 链接器一年的努力——别在 init 里为&amp;quot;也许用不到&amp;quot;的类型注册元数据，改成按需/惰性；&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;把&amp;quot;导入后的增量体积&amp;quot;当作 SDK 的公开指标&lt;/strong&gt;，像延迟、吞吐一样进 README（Anthropic 的 Go SDK 在 GitHub issue 里搜&amp;quot;binary size&amp;quot;只有 3 条结果、均非官方回应，截至 2026-12-16 08:00 CST 没有看到与本次帖子相关的公开答复；OpenAI 至少公开给出了 PR 数字）。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;对使用者，只有一句：&lt;strong&gt;体积预算和复杂度预算是同一件事的两面&lt;/strong&gt;。你为 97% 用不到的类型付的 35 MB，和你为它带来的间接复杂性付的时间，是同一笔钱。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h3&gt;实验材料与口径&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;环境：Go 1.24.5 linux/amd64，2 vCPU / 7 GB，&lt;code&gt;CGO_ENABLED&lt;/code&gt; 默认（除非另行标注），无 &lt;code&gt;-trimpath&lt;/code&gt;；构建时间 2026-12-16 08:00–08:15 CST。&lt;/li&gt;
+&lt;li&gt;模块版本：&lt;code&gt;anthropics/anthropic-sdk-go v1.84.0&lt;/code&gt;、&lt;code&gt;openai/openai-go v4.9.0&lt;/code&gt;（§机制三 的 v1 对照为 &lt;code&gt;v1.12.0&lt;/code&gt;）、&lt;code&gt;aws/aws-sdk-go-v2&lt;/code&gt; service/s3 与 config 最新版。&lt;/li&gt;
+&lt;li&gt;各数字为同一台机器上的单次 &lt;code&gt;ls -l&lt;/code&gt; 实测，非文档抄录；不同环境下（Go 版本、SDK 版本、是否 &lt;code&gt;-s -w&lt;/code&gt;、示例程序调用面）不可直接比较。&lt;/li&gt;
+&lt;li&gt;外部事实：博客帖子与 HN 讨论（2026-12-15）；OpenAI 工程师 justinblat 的 HN 评论（给出 20% 修复链接与&amp;quot;再看 10%&amp;quot;）；PR #1411 合并时间 2026-12-15 21:44 UTC，其自报数据为 Go 1.26.8 / 1.27.0、CGO disabled、Responses 示例；Anthropic PR #373 于 2026-06-19 创建，写作时仍 open。&lt;/li&gt;
+&lt;li&gt;未验证项（明确标注）：帖子作者所述&amp;quot;Anthropic SDK 需要 2 GB 才能构建&amp;quot;我无法在其环境中复现（我这边两 SDK 合计模块缓存 519 MB + 构建缓存 446 MB，冷构建 80 秒）；v4 内部 union 注册的形态变化我未能读到源码级解释，只给出了&amp;quot;类型可达性不同&amp;quot;的实测差异；v4.9.0 单 SDK 32.19 MB 与 OpenAI 官方示例 21.9 MB 的差距未能归因到单一变量。&lt;/li&gt;
+&lt;/ul&gt;</content>
+  </entry>
+  <entry>
+    <id>https://github.com/kejun/daily-investor/blob/main/ideas/2026-12-16-ai-product-ideas.md</id>
+    <title>[AI 产品创意] 💡 AI 产品创意日报 | 2026-12-16</title>
+    <link href="https://github.com/kejun/daily-investor/blob/main/ideas/2026-12-16-ai-product-ideas.md" rel="alternate" type="text/html" />
+    <published>2026-12-15T23:01:50Z</published>
+    <updated>2026-12-15T23:01:50Z</updated>
+    <category term="kejun/daily-investor" label="AI 产品创意" />
+    <summary type="text">💡 AI 产品创意日报 | 2026-12-16 生成时间: 2026 年 12 月 16 日 7:00 AM (Asia/Shanghai) 数据来源: Hacker News (Algolia front_page API)、arXiv CS.AI (export API)、Hugging Face Blog、MIT Tech Review RSS 备注: 今日信源全部可用（HN 首页 25 条、arXiv 最新 30 篇、HF 博客 10 篇）。今日主线："小到能塞进浏览器和 8GB 盒子"和"大到要审计它怎么自我进化"同时发生。 当 TTS 模型缩到 12MB、Diffusers 跑进…</summary>
+    <content type="html">&lt;h1&gt;💡 AI 产品创意日报 | 2026-12-16&lt;/h1&gt;
+&lt;blockquote&gt;
+&lt;p&gt;&lt;strong&gt;生成时间&lt;/strong&gt;: 2026 年 12 月 16 日 7:00 AM (Asia/Shanghai)
+&lt;strong&gt;数据来源&lt;/strong&gt;: Hacker News (Algolia front_page API)、arXiv CS.AI (export API)、Hugging Face Blog、MIT Tech Review RSS
+&lt;strong&gt;备注&lt;/strong&gt;: 今日信源全部可用（HN 首页 25 条、arXiv 最新 30 篇、HF 博客 10 篇）。今日主线：&lt;strong&gt;&amp;quot;小到能塞进浏览器和 8GB 盒子&amp;quot;和&amp;quot;大到要审计它怎么自我进化&amp;quot;同时发生。&lt;/strong&gt; 当 TTS 模型缩到 12MB、Diffusers 跑进浏览器、机器人策略在 Jetson 上学，AI 的交付形态正在从&amp;quot;调用云端 API&amp;quot;塌缩成&amp;quot;装进你的设备里&amp;quot;；而另一头，arXiv 上 RSI-Audit、多轮失败解剖、静默换模型下的用户反应，全在追问同一个问题：&lt;strong&gt;当代理自己会循环、会改自己、会悄悄换版本，人类拿什么去信它。&lt;/strong&gt; 这两条线交汇处，是一批还没人做的产品。&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;hr&gt;
+&lt;h2&gt;📊 今日核心洞察&lt;/h2&gt;
+&lt;h3&gt;热点话题&lt;/h3&gt;
+&lt;ol&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;strong&gt;端侧模型越过&amp;quot;能用&amp;quot;线，开始变成&amp;quot;装得下&amp;quot;&lt;/strong&gt;。Hugging Face 今天同时推了三条：&lt;strong&gt;Phonon 开源三款 TTS 模型，体积从 12MB 到 22MB&lt;/strong&gt;，并宣布现已支持 15 种语言；&lt;strong&gt;Diffusers.js 让图像、视频、音乐生成直接在浏览器里本地跑&lt;/strong&gt;，不用服务器；&lt;strong&gt;Ash 用 8GB 的 Jetson 就驱动真实机械臂&lt;/strong&gt;，技能还是从仿真里学来的。三个数字放在一起看很有意思：12MB、浏览器、8GB——它们不是&amp;quot;压缩版&amp;quot;的公关词，而是把推理成本从&amp;quot;按 token 计费&amp;quot;变成&amp;quot;一次性买断一个二进制文件&amp;quot;。对产品经理来说，这意味着&lt;strong&gt;&amp;quot;离线可用&amp;quot;第一次不再是阉割版，而是一个可以拿来卖钱的功能&lt;/strong&gt;。&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;strong&gt;AI 开始&amp;quot;解数学难题&amp;quot;，但真正稀缺的是&amp;quot;证明我怎么知道它对&amp;quot;&lt;/strong&gt;。HN 首页 87 分的 &lt;em&gt;Beal&amp;#x27;s Conjecture has been solved by OpenAI&lt;/em&gt;（PDF）和 arXiv 上的 &lt;em&gt;LLM Inference as a Learning Rule&lt;/em&gt;、&lt;em&gt;Evaluating Recursive Self-Improvement for Agent Token Efficiency&lt;/em&gt; 一起指向同一件事：模型正在被用来做&lt;strong&gt;模型自己&lt;/strong&gt;（数学发现、训练规则、token 效率优化）。但同一天 arXiv 又摆出 &lt;em&gt;RSI-Audit: Measuring Frontier Agents on Auditing RL Environments&lt;/em&gt; 和 &lt;em&gt;The Metacognitive Anatomy of Multi-Turn Failures in LLMs&lt;/em&gt;——一个讲&amp;quot;怎么审计自我进化的代理&amp;quot;，一个讲&amp;quot;代理在多轮里怎么丢上下文、自相矛盾、不回头看&amp;quot;。&lt;strong&gt;能力曲线在往上，可验证性曲线在原地。&lt;/strong&gt; 这里的商业价值不在&amp;quot;更强&amp;quot;，而在&amp;quot;能出具一份人类愿意签字的审计报告&amp;quot;。&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;strong&gt;&amp;quot;静默换模型&amp;quot;是一个被忽略的合规雷区，而且已经有实证&lt;/strong&gt;。arXiv 的 &lt;em&gt;Would You Notice? How Users Respond When a Large Language Model Assistant Is Silently Updated&lt;/em&gt; 直接做了实验：服务商经常在不告知用户的情况下把助手名字背后的模型换掉。研究基于&amp;quot;实例学习&amp;quot;理论，用户的信任是拿具体体验一点点攒出来的，换一次模型等于把这份信任清零。同一时间，HN 上有 &lt;em&gt;Ask HN: Are you using your co-workers vibecoded tools?&lt;/em&gt;（176 分）和 &lt;em&gt;Ask HN: How do I stop getting dumber&lt;/em&gt;（506 分）——前者是&lt;strong&gt;影子工具泛滥没人管&lt;/strong&gt;，后者是&lt;strong&gt;人对 AI 的依赖已经开始反噬自身认知&lt;/strong&gt;。把这三条拼起来：&amp;quot;我用的是什么模型/谁的 vibe 代码/我的脑子还剩下多少&amp;quot;——三个问题背后都是&lt;strong&gt;透明度产品&lt;/strong&gt;。&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;strong&gt;Agent 的&amp;quot;手&amp;quot;正在被标准化，卡口从模型能力移到接口&lt;/strong&gt;。HN 上 &lt;em&gt;Browser in the Agent API&lt;/em&gt;（84 分）提出让浏览器成为代理 API 的一部分；&lt;em&gt;Principles of Loop Engineering&lt;/em&gt;（490 分）在讲怎么把&amp;quot;循环&amp;quot;当工程对象而不是提示词技巧；&lt;em&gt;Go Contributions in the LLM Era&lt;/em&gt;（270 分）和 &lt;em&gt;The Anthropic and OpenAI SDKs blew up my Go binary size by 75 MB&lt;/em&gt;（136 分）则是开发者的真实抱怨：&lt;strong&gt;为了用上代理能力，一个 Go 服务的二进制涨了 75MB，就因为官方 SDK 往回带了一堆东西。&lt;/strong&gt; 一边是&amp;quot;给代理加浏览器&amp;quot;，一边是&amp;quot;SDK 体积失控&amp;quot;，说明 agent 生态正在重演前端框架的膨胀史——&lt;strong&gt;此时进场做&amp;quot;轻量代理中间层&amp;quot;的窗口是开着的&lt;/strong&gt;。&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;hr&gt;
+&lt;h2&gt;🎯 潜在需求分析&lt;/h2&gt;
+&lt;h3&gt;需求 1：让&amp;quot;能在本地跑&amp;quot;变成一条可交付的产品线，而不是工程师的自嗨&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;痛点来源&lt;/strong&gt;：今天 HF 三条消息（Phonon TTS 12–22MB / Diffusers.js 浏览器端生成 / Ash 在 8GB Jetson 上跑机械臂）证明端侧推理已经越过可用阈值，但市面上&amp;quot;本地 AI&amp;quot;的交付方式要么是 GitHub 仓库 + 命令行，要么是&amp;quot;需要 NVIDIA 卡 + 30 分钟配置&amp;quot;。arXiv 的 &lt;em&gt;BigRabbit: Concurrent Local MoE Serving with Dynamic Right-Sized Batching&lt;/em&gt; 也指出：本地 MoE 的瓶颈在于专家缓存和并发批处理，普通用户根本不会调。&lt;strong&gt;能力已经到达，工具链还停在开发者模式。&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;具体场景&lt;/strong&gt;：
+- 一个连锁牙科诊所的院长，想在诊所内网跑一份&amp;quot;语音生成 + 检查报告解读&amp;quot;，所有患者数据不出门（受 HIPAA/医疗数据合规约束），愿意买一台 6000 元的工控机，但没人会配模型。
+- 一个独立播客工作室要用 TTS 做 15 种语言配音，每分钟成本按云 TTS 算太贵，且录音内容不愿上传。
+- 一个硬件创业团队把机械臂放在无网车间，需要一个&amp;quot;技能包&amp;quot;的更新机制，而不是每周连网重新下模型。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;市场机会&lt;/strong&gt;：端侧推理的定价从&amp;quot;按调用量&amp;quot;切到&amp;quot;按设备/按席位买断&amp;quot;，毛利更高、客户黏性更强。&lt;strong&gt;卖&amp;quot;装好模型的那台盒子 + 一个能说话的界面&amp;quot;&lt;/strong&gt;，比卖模型 API 更容易在中小企业成交。给&amp;quot;本地可用&amp;quot;标价 300–800 元/月的服务费（含模型更新、安全补丁），这是云厂商不乐意做、开发者懒得做的夹缝。&lt;/p&gt;
+&lt;h3&gt;需求 2：代理的&amp;quot;审计与回滚&amp;quot;——谁批准、点了什么、错了怎么退&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;痛点来源&lt;/strong&gt;：&lt;em&gt;Principles of Loop Engineering&lt;/em&gt; 和 &lt;em&gt;Browser in the Agent API&lt;/em&gt; 说明代理已经能自己循环、自己开浏览器，但今天没有任何产品化手段能回答三个问题：&lt;strong&gt;它刚才为什么点那个按钮？点错了谁负责？能不能回到 30 秒前？&lt;/strong&gt; &lt;em&gt;RSI-Audit&lt;/em&gt; 更把这个问题推到极端：前沿代理已经能审计 RL 环境，那用什么审计代理？而 &lt;em&gt;Metacognitive Anatomy of Multi-Turn Failures&lt;/em&gt; 给了实证：多轮里代理会&lt;strong&gt;丢上下文、自相矛盾、不调整策略&lt;/strong&gt;——这些失败在用户侧表现为&amp;quot;它刚才明明说好了，怎么又变了&amp;quot;。HN 上 &lt;em&gt;CVS&amp;#x27;s Mandatory Prescription App Trains AI/sells ads based on your health info&lt;/em&gt;（172 分）是同一个问题的消费版：自动化系统在用户不知情时做了决定。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;具体场景&lt;/strong&gt;：
+- 一家做跨境电商务的公司让代理自动改价、回客服邮件，财务要求每次改价留一份&amp;quot;可解释、可回滚&amp;quot;的记录，否则不给上生产。
+- 一个律所允许代理整理合同、发外部邮件，但合伙人坚持&amp;quot;对外发的那一封必须有签字位&amp;quot;。
+- 任何接入代理的 SaaS：客户问你&amp;quot;上周它到底动了哪些数据&amp;quot;，你现在只能翻日志。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;市场机会&lt;/strong&gt;：这是一个&lt;strong&gt;卖保险的位置&lt;/strong&gt;。代理执行越廉价，&amp;quot;出错后的赔付&amp;quot;越贵。可以做&amp;quot;代理行为记录 + 人工批准闸门 + 一键回滚&amp;quot;的三件套，按&amp;quot;受管代理数&amp;quot;计费。IT 审计和合规预算是刚性的，不随 AI 预算波动；而这批产品在 6 个月内会变成标准件，先做的能定义&amp;quot;审计日志长什么样&amp;quot;。另有一条更轻的切口：&lt;strong&gt;模型静默更换通知&lt;/strong&gt;——&lt;em&gt;Would You Notice?&lt;/em&gt; 说明用户对&amp;quot;背后模型换了&amp;quot;非常敏感，给所有 AI 客服/助手做一层&amp;quot;版本变更公告 + 行为回归测试&amp;quot;即可收费。&lt;/p&gt;
+&lt;h3&gt;需求 3：&lt;strong&gt;\&amp;quot;影子 AI\&amp;quot; 治理：员工自己 vibe 出来的工具，公司不掌握&lt;/strong&gt;&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;痛点来源&lt;/strong&gt;：&lt;em&gt;Ask HN: Are you using your co-workers vibecoded tools?&lt;/em&gt;（176 分）和 &lt;em&gt;How do I stop getting dumber&lt;/em&gt;（506 分）是今天最高分的两条人文讨论。它们说的是同一件事的两面：&lt;strong&gt;个人已经从&amp;quot;用 AI 写代码&amp;quot;进化到&amp;quot;用 AI 造工具&amp;quot;，而组织对此一无所知。&lt;/strong&gt; 一个运营同事用 Claude 花一下午搭了个内部小工具，它连着生产数据库、用的是个人 API key、部署在自己的 Vercel 账号下——它好用，但没人知道它在生产数据、没人做权限、没人管它什么时候会挂。这正是 &lt;em&gt;Go Contributions in the LLM Era&lt;/em&gt; 里那种&amp;quot;贡献者变了&amp;quot;的后果：交付物激增，责任归属模糊。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;具体场景&lt;/strong&gt;：
+- 一个有 200 人的公司，CTO 想知道&amp;quot;过去 90 天内部到底冒出了多少个 AI 生成的内部工具，接了什么数据&amp;quot;。
+- 一个开发团队发现新同事的本地脚本把客户邮箱写进了日志。
+- 安全团队需要一份&amp;quot;vibe 工具清单 + 风险评级 + 一键下线&amp;quot;的看板。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;市场机会&lt;/strong&gt;：&lt;strong&gt;&amp;quot;AI 资产盘点&amp;quot;是一个还没被占领的品类&lt;/strong&gt;，介于 CSPM（云安全态势）和 SaaS 管理（Shadow IT）之间。它比传统的 Shadow IT 更难，因为 vibe 出来的工具可能根本不走公司网络，只在某个人的 GitHub 私有仓或本地跑。切口可以很小：&lt;strong&gt;一个 IDE/浏览器插件 + git 扫描器 + 一份季度风险报告&lt;/strong&gt;，先卖给已经出现却没人负责的合规部门。定价按&amp;quot;员工数/月&amp;quot;，比安全审计软件低一个数量级，但复购强。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🚀 新产品创意&lt;/h2&gt;
+&lt;h3&gt;创意 A：&lt;strong&gt;PocketStack — 端侧 AI 的&amp;quot;装好就用的盒子&amp;quot;&lt;/strong&gt;&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;产品定位&lt;/strong&gt;：给中小企业/专业工作室的&lt;strong&gt;离线 AI 工作台&lt;/strong&gt;，硬件 + 预装模型 + 一个浏览器界面，开箱即用，数据不出内网。对标的不是云 API，而是&amp;quot;那台一直没买的工控机&amp;quot;。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;核心功能&lt;/strong&gt;：
+1. &lt;strong&gt;领域技能包&lt;/strong&gt;：TTS（15 种语言，用 Phonon 级 12–22MB 模型）、语音转写、文档 OCR、本地图像生成，每包一个开关。
+2. &lt;strong&gt;设备内调度&lt;/strong&gt;：参考 BigRabbit 的思路，按并发做专家缓存/批处理，用户只看到&amp;quot;同时 5 个人用不卡&amp;quot;。
+3. &lt;strong&gt;联网白名单&lt;/strong&gt;：默认断网；只在用户点&amp;quot;同步技能包&amp;quot;时开一条出站通道，同步完自动关。
+4. &lt;strong&gt;一键合规报告&lt;/strong&gt;：自动生成&amp;quot;数据未出本机&amp;quot;的证明页面，可导出 PDF 给审计/客户。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;技术实现&lt;/strong&gt;：ARM/x86 小主机 + ONNX/GGUF 量化模型；TTS 用 Phonon 开源权重（12–22MB 级别可直接常驻内存）；图像/音乐走 Diffusers.js 的本地管线，浏览器端渲染减轻服务端压力；调度层自己写一个小型队列，按 GPU 显存做 batch；界面是一个本地 Web 应用，无需注册账号。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;MVP 范围&lt;/strong&gt;：只做&amp;quot;语音包 + 文字转写 + 合规报告&amp;quot;三件事，单机单用户，支持 3 个模型切换。硬件用现成的 N100 迷你主机 + 8GB 内存，不做定制主板。目标 6 周内出 20 台给种子客户（牙科/律所/工作室）。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;定价策略&lt;/strong&gt;：硬件 3999 元（含首年技能包更新）；软件订阅 299 元/月/设备，含新语言包和季度安全补丁；企业版（5 台起）加&amp;quot;内网镜像源&amp;quot;和&amp;quot;私域模型微调&amp;quot;，1.2 万元/年起。&lt;strong&gt;故意不比云 API 便宜&lt;/strong&gt;——卖的是&amp;quot;不出门&amp;quot;，不是省钱。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h3&gt;创意 B：&lt;strong&gt;Loopguard — 代理行为的&amp;quot;行车记录仪 + 刹车&amp;quot;&lt;/strong&gt;&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;产品定位&lt;/strong&gt;：给所有&amp;quot;会自己循环、会自己开浏览器&amp;quot;的 AI 代理装一层&lt;strong&gt;可审计、可批准、可回滚&lt;/strong&gt;的控制平面。一句话：&lt;strong&gt;让财务和法务敢签字的那种东西。&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;核心功能&lt;/strong&gt;：
+1. &lt;strong&gt;行为录制&lt;/strong&gt;：录制代理每一步的工具调用（参数、返回、耗时、上下文摘要），形成可检索的时间线；支持&amp;quot;前后 30 秒快照&amp;quot;。
+2. &lt;strong&gt;风险闸门&lt;/strong&gt;：按规则拦截高风险动作（对外发邮件、改价、删数据、调用支付），转人工确认；确认界面预填&amp;quot;如果同意会发生什么&amp;quot;。
+3. &lt;strong&gt;一键回滚&lt;/strong&gt;：对可逆动作（数据库写、文件改、工单状态）保留补偿操作，失败即回退。
+4. &lt;strong&gt;版本变更公告&lt;/strong&gt;：当底层模型/提示词/prompt 模板变化时自动跑一轮回归测试（用历史失败样本），生成&amp;quot;行为差异报告&amp;quot;并通知用户——直接对应 &lt;em&gt;Would You Notice?&lt;/em&gt; 的发现。
+5. &lt;strong&gt;审计导出&lt;/strong&gt;：给合规团队一份&amp;quot;受管代理清单 + 本周高风险动作 + 未批准次数&amp;quot;的周报。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;技术实现&lt;/strong&gt;：SDK 以反向代理 / OpenTelemetry span 的形式接入（尽量不要求改业务代码），工具调用经统一 gateway；状态快照用&amp;quot;动作日志 + 幂等键&amp;quot;而非全量备份；回滚靠为每个工具注册 &lt;code&gt;compensate()&lt;/code&gt;；回归测试跑在隔离沙箱里，用录制的历史轨迹做回放。模型抽象层要能识别&amp;quot;模型版本变了&amp;quot;，这是今天 arXiv 那篇论文指出的真实痛点。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;MVP 范围&lt;/strong&gt;：先支持 3 类动作（发邮件/改数据库/调用外部 HTTP）+ 1 种回滚 + 人工批准队列；只接 2 个框架（MCP 工具 + 自研 Python agent）。审计报告先只做 PDF。&lt;strong&gt;不做&lt;/strong&gt;自动修复、不做多代理协调。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;定价策略&lt;/strong&gt;：免费版 1 个受管代理、7 天日志；团队版 99 美元/月/10 代理；企业版按&amp;quot;受管代理数 + 日志留存 12 个月&amp;quot;报价（约 800 美元/月起），合规周报单独加购。&lt;strong&gt;关键销售话术&lt;/strong&gt;：不是&amp;quot;帮你更智能&amp;quot;，而是&amp;quot;帮你过审&amp;quot;。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h3&gt;创意 C：&lt;strong&gt;Shadelist — 员工自己 vibe 出来的工具，公司看得见、管得住、接得走&lt;/strong&gt;&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;产品定位&lt;/strong&gt;：面向 100–2000 人公司的 &lt;strong&gt;AI 内部工具盘点与托管平台&lt;/strong&gt;。它解决的不是&amp;quot;禁&amp;quot;，而是&amp;quot;把这些散落在个人账号里的工具，收编成公司资产&amp;quot;。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;核心功能&lt;/strong&gt;：
+1. &lt;strong&gt;发现&lt;/strong&gt;：扫描代码仓库（GitHub/GitLab 私有仓）、本地目录、浏览器插件记录的生成式站点，识别&amp;quot;疑似 AI 生成且接了真实数据/凭证&amp;quot;的项目。
+2. &lt;strong&gt;风险评级&lt;/strong&gt;：是否含硬编码密钥、是否连生产库、是否有外部回调、是否以个人身份部署、最后一次活跃时间。
+3. &lt;strong&gt;收编通道&lt;/strong&gt;：一键把这些工具&amp;quot;提升&amp;quot;为公司托管服务——换公司账号部署、补权限、加日志，原作者保留所有权标签。
+4. &lt;strong&gt;季度合规包&lt;/strong&gt;：导出&amp;quot;影子 AI 清单 + 已收编名单 + 未收敛风险&amp;quot;给 CISO。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;技术实现&lt;/strong&gt;：git 侧做 AST + 依赖指纹识别（识别 Claude/Cursor/v0 生成的样板结构）；密钥扫描用 gitleaks 级别规则；部署收编走容器化模板；不要联网爬内网，评估期先只读。数据存在客户自己 VPC 内。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;MVP 范围&lt;/strong&gt;：GitHub 组织扫描 + 前 20 个最高风险项目报告 + 密钥泄漏告警。先卖给已经设了 AI 委员会的团队，按次做&amp;quot;首轮盘点&amp;quot;（2 万元），再转年费。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;定价策略&lt;/strong&gt;：按员工数 8 元/人/月；首轮盘点一次性 2 万元；含收编托管另算。用&amp;quot;一次盘点就能发现多少老板不知道的东西&amp;quot;做获客素材。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🧭 今日小结&lt;/h2&gt;
+&lt;p&gt;今天最有价值的分裂是：&lt;strong&gt;模型正在变得又小又便宜（12MB 的 TTS、浏览器里的扩散模型、8GB 显卡上的机械臂），而围绕它们的信任基础设施还几乎是空白。&lt;/strong&gt; 因此今天三个创意里，两个是&amp;quot;后端治理&amp;quot;（Loopguard、Shadelist），一个是&amp;quot;前端交付&amp;quot;（PocketStack）——但共用的判断是同一句：&lt;strong&gt;当&amp;quot;能跑&amp;quot;变成默认值，卖点就移到&amp;quot;跑在哪、谁批准、怎么退&amp;quot;。&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;给明天的自己留一个观察点：如果再多几家把 SDK 体积和端侧模型当卖点，那么&amp;quot;轻量代理中间层&amp;quot;可能比&amp;quot;更强的模型&amp;quot;更快成为 2027 年的采购清单第一项。今天是 12 月 16 日，离年度采购窗口还剩两周。&lt;/p&gt;
+&lt;hr&gt;
+&lt;p&gt;&lt;em&gt;本刊由 AI 自动生成，仅作灵感参考，不构成投资建议。&lt;/em&gt;&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>https://github.com/kejun/daily-rss/blob/main/2026/12/2026-12-16.md</id>
+    <title>[技术日报] 2026-12-16 AI 技术日报</title>
+    <link href="https://github.com/kejun/daily-rss/blob/main/2026/12/2026-12-16.md" rel="alternate" type="text/html" />
+    <published>2026-12-15T22:04:53Z</published>
+    <updated>2026-12-15T22:04:53Z</updated>
+    <category term="kejun/daily-rss" label="技术日报" />
+    <summary type="text">2026-12-16 AI 技术日报 本期为增强版：7 个核心主题、5 个 Newsletter 源全覆盖、12 条 LLM 动态。素材抓取时间 2026-12-16 06:01（Asia/Shanghai）。 🔥 核心主题聚合 1. 「电脑操作权」争夺战：Skydive 语音接管 Mac，Gemini Agent 常驻聊天框 OpenAI 发布 Skydive：ChatGPT macOS 桌面版新模式，把屏幕实时视频流喂给模型，用户用语音或文字下指令即可操作电脑，OSWorld 2.1 任务耗时从 11 分钟降到约 2 分钟（官方称快 10 倍以上）。Introducing Skydive …</summary>
+    <content type="html">&lt;h1&gt;2026-12-16 AI 技术日报&lt;/h1&gt;
+&lt;blockquote&gt;
+&lt;p&gt;本期为增强版：7 个核心主题、5 个 Newsletter 源全覆盖、12 条 LLM 动态。素材抓取时间 2026-12-16 06:01（Asia/Shanghai）。&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;🔥 核心主题聚合&lt;/h2&gt;
+&lt;h3&gt;1. 「电脑操作权」争夺战：Skydive 语音接管 Mac，Gemini Agent 常驻聊天框&lt;/h3&gt;
+&lt;p&gt;OpenAI 发布 &lt;strong&gt;Skydive&lt;/strong&gt;：ChatGPT macOS 桌面版新模式，把屏幕实时视频流喂给模型，用户用语音或文字下指令即可操作电脑，OSWorld 2.1 任务耗时从 11 分钟降到约 2 分钟（官方称快 10 倍以上）。&lt;a href="https://openai.com/index/meet-skydive/"&gt;Introducing Skydive in ChatGPT&lt;/a&gt; ｜ &lt;a href="https://www.marktechpost.com/2026/12/15/openai-skydive-brings-real-time-voice-computer-use-to-chatgpt-on-mac/"&gt;MarkTechPost 报道&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;同一天，Google 把 &lt;strong&gt;Gemini Agent&lt;/strong&gt; 免费推给美/加/澳/韩用户，Agent 拥有独立 Tab，跨 mobile/web/macOS/Windows 保持同一条连续对话，并且&amp;quot;先你一步&amp;quot;主动提醒——WIRED 认为这标志着传统聊天机器人时代的终结。&lt;a href="https://arstechnica.com/ai/2026/12/the-free-gemini-agent-begins-rolling-out-in-gemini-app-today/"&gt;The free Gemini Agent begins rolling out&lt;/a&gt; ｜ &lt;a href="https://www.wired.com/story/google-takes-on-metas-muse-with-gemini-agent/"&gt;WIRED：Google Takes on Meta&amp;#x27;s Muse&lt;/a&gt;&lt;/p&gt;
+&lt;h3&gt;2. 模型军备进入&amp;quot;同价更强&amp;quot;阶段：GPT-6.3 Astra、DeepSeek V4.1 Flash 1214、Kimi K3.1 Pro&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;GPT-6.3 Astra&lt;/strong&gt;：OpenAI 新旗舰，$8/$40 定价不变，新增 24 小时持久推理模式，Terminal-Bench 4.1 得分 67.3%；官方对比 Anthropic Fable 5.2，9 项基准赢 7 项。&lt;a href="https://www.marktechpost.com/2026/12/12/openai-gpt-6-3-astra-release/"&gt;MarkTechPost&lt;/a&gt; ｜ &lt;a href="https://siliconangle.com/2026/12/11/openai-launches-flagship-gpt-6-3-model-with-efficiency-video-processing-improvements/"&gt;SiliconANGLE&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;DeepSeek-V4.1-Flash-1214&lt;/strong&gt;：MIT 协议，新增桌面电脑操作与并行工具调用，Terminal-Bench 4.1 从 39.2 跳到 61.1，API 价格不变。&lt;a href="https://www.marktechpost.com/2026/12/14/deepseek-v4-1-flash-1214-computer-use/"&gt;MarkTechPost&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Kimi K3.1 Pro / DeepSeek V4.1 Flash 推理平台横评&lt;/strong&gt;：30+ 托管商，比价格、吞吐、延迟、agent 任务错误率。&lt;a href="https://www.marktechpost.com/2026/12/14/best-inference-platforms-kimi-k3-1-pro-deepseek-v4-1-flash/"&gt;MarkTechPost&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Thinking Machines Inkling 2 Mini Base&lt;/strong&gt;：26.4B looped MoE 预训练基座，Apache 2.0，同时上 Hugging Face 与 Tinker。&lt;a href="https://www.marktechpost.com/2026/12/11/thinking-machines-inkling-2-mini-base/"&gt;MarkTechPost&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Aleph Alpha Bienenelfe-Mini&lt;/strong&gt;：11.9B 英德双语 MoE，激活参数仅 0.65B，单卡可跑。&lt;a href="https://www.marktechpost.com/2026/12/13/aleph-alpha-bienenelfe-mini-moe-model/"&gt;MarkTechPost&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;3. AI 安全从「对齐」走向「被攻击」：编码 Agent 新病毒、Beal 猜想与加密恐慌&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;一种&lt;strong&gt;新型攻击瞄准编码 Agent&lt;/strong&gt;：病毒改写目标的配置文件，而 Agent 每次会话启动都会读配置，等于每次开机都被感染。&lt;a href="https://techcrunch.com/2026/12/15/a-new-kind-of-cyberattack-is-targeting-coding-agents/"&gt;TechCrunch&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Beal 猜想被 OpenAI 证明&lt;/strong&gt;（论文 12/14 上传），HN 上一度 76 分；此前 Claude 助攻黎曼猜想、abc 猜想，加密学界公开紧张——若数学难题被大规模击破，公钥体系的风险将不再是修辞。&lt;a href="https://raw.githubusercontent.com/openai/math/main/preprints/Beals-conjecture-and-primes-of-order-three-December-14-2026/paper.pdf"&gt;论文 PDF&lt;/a&gt; ｜ &lt;a href="https://www.technologyreview.com/2026/12/07/1151431/ais-cryptography-scare-exposed-a-communication-problem-that-isnt-going-away/"&gt;MIT TR：AI&amp;#x27;s cryptography scare&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;OpenAI 首席科学家 Jakub Pachocki 接受 MIT TR 采访：&amp;quot;我们必须确立一个停止点&amp;quot;，他最担心的是 AI 军备竞赛。&lt;a href="https://www.technologyreview.com/2026/12/07/1151253/openais-chief-scientist-we-must-establish-a-stopping-point/"&gt;MIT TR&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;4. Nvidia 风暴余波：CEO 去职、对华出货暂停、算力成本外溢到各行各业&lt;/h3&gt;
+&lt;p&gt;WIRED 复盘 Jensen Huang 丑闻称，Nvidia 与特朗普政府共同&amp;quot;搭起&amp;quot;了通往中国的非法芯片管道；众议院情报委员会因闭门听证震怒。与此同时 Nvidia &lt;strong&gt;暂停多款 AI 芯片对华出货&lt;/strong&gt;——尽管按现行出口管制这些芯片本来可以卖。&lt;a href="https://www.wired.com/story/the-jensen-huang-scandal-was-years-in-the-making-and-couldnt-have-happened-without-trump/"&gt;WIRED&lt;/a&gt; ｜ &lt;a href="https://techcrunch.com/2026/12/15/nvidia-reportedly-pauses-ai-chip-shipments-to-china/"&gt;TechCrunch&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;外溢效应已经写进账单：Wikimedia 自有机房硬件成本翻了三倍（AI 数据中心抢货）；分析师预计 2027 年前新车价格因内存芯片短缺上涨约 300 美元；微软新泽西数据中心因 24/7 噪音被居民起诉。&lt;a href="https://arstechnica.com/gadgets/2026/12/wikipedia-publishers-hardware-costs-tripled-as-ai-data-centers-drive-up-prices/"&gt;Ars：Wikipedia 的 AI 之苦&lt;/a&gt; ｜ &lt;a href="https://arstechnica.com/cars/2026/12/ai-fueled-chip-shortage-will-add-300-to-new-car-prices-by-2027-report-says/"&gt;Ars：车价&lt;/a&gt;&lt;/p&gt;
+&lt;h3&gt;5. 资本面：Perplexity $35B、All Purpose $180M，Anthropic IPO 检验&amp;quot;独立前沿 AI&amp;quot;&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Perplexity&lt;/strong&gt; 以 350 亿美元估值融资，Nvidia 参投，企业 AI 转型被证明奏效。&lt;a href="https://techcrunch.com/2026/12/14/perplexity-raises-at-35-billion-valuation-with-participation-from-nvidia/"&gt;TechCrunch&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;All Purpose&lt;/strong&gt;（Agent swarm）三轮累计 1.8 亿美元，估值超 10 亿，NEA 领投 A 轮。&lt;a href="https://siliconangle.com/2026/12/15/ai-agent-swarm-startup-all-purpose-raises-180m-from-prominent-investors/"&gt;SiliconANGLE&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Oracle&lt;/strong&gt; 宣称 AI 基建&amp;quot;到 2030 年资金充足&amp;quot;，但剩余履约义务与资本开支之间的缺口依然刺眼。&lt;a href="https://techcrunch.com/2026/12/14/oracle-thumbs-its-nose-at-ai-bears-says-its-fully-funded-through-2030-for-its-ai-build-out/"&gt;TechCrunch&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Dario Amodei 当选 TIME 年度人物&lt;/strong&gt;；Anthropic IPO 成为华尔街对&amp;quot;独立前沿模型公司&amp;quot;的胃口测试。&lt;a href="https://therundownai.beehiiv.com/p/anthropic-s-dario-amodei-is-time-s-person-of-the-year"&gt;Rundown&lt;/a&gt; ｜ &lt;a href="https://aibusiness.com/foundation-models/anthropic-ipo-tests-wall-street-s-appetite-for-frontier-ai"&gt;AI Business&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;6. 机器人：从&amp;quot;会规划&amp;quot;到&amp;quot;会动&amp;quot;，世界模型成为新战场&lt;/h3&gt;
+&lt;p&gt;MIT TR 的判断很直接：今天的机器人善于规划，却无法可靠、快速地执行——语义理解、互联网数据、看人做视频都救不了，每一个动作都必须在机器人自己的身体上练。&lt;a href="https://www.technologyreview.com/2026/12/15/1152972/robots-learn-to-move/"&gt;MIT TR&lt;/a&gt;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Genmo Mochi 2&lt;/strong&gt;：45B 世界模型，零样本模拟并控制机器人，MolmoSpaces 59.6%，单张 NVIDIA B200 实时流水线控制。&lt;a href="https://www.marktechpost.com/2026/12/15/genmo-mochi-2-world-model-robot-control/"&gt;MarkTechPost&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Niantic Spatial Vega&lt;/strong&gt;：把照片与传感器数据高速转成精确 3D 地图，Pokémon Go 团队的世界模型路线。&lt;a href="https://www.technologyreview.com/2026/12/08/1151617/creator-pokemon-go-ai-model-real-world/"&gt;MIT TR&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Tuesday Labs&lt;/strong&gt; 押注&amp;quot;可爱&amp;quot;人形机器人先进家门；&lt;strong&gt;AtomHarness&lt;/strong&gt; 论文则质疑&amp;quot;每一步都要调 LLM&amp;quot;的代价。&lt;a href="https://techcrunch.com/2026/12/15/will-a-cuter-robot-get-physical-ai-into-homes-faster/"&gt;TechCrunch&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;7. Agent Harness 瘦身派：结构是债，不是护城河&lt;/h3&gt;
+&lt;p&gt;Anthropic 发布《Unhobbling Agent Harnesses》，主张前沿模型已能自我检查、扛长任务，harness 里为旧模型设计的脚手架只会增加成本不增准确率，并给出 Claude Code 的 prompt-audit / harness-audit 命令。&lt;a href="https://www.infoq.com/news/2026/12/anthropic-agent-harnesses/"&gt;InfoQ&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;这条论点在开源社区瞬间得到呼应：GitHub Trending 上同时出现 &lt;code&gt;obra/superpowers&lt;/code&gt;（可组合 skills 的开发方法论）、&lt;code&gt;mattpocock/skills&lt;/code&gt;（&amp;quot;给真工程师的 skills&amp;quot;）、&lt;code&gt;mksglu/context-mode&lt;/code&gt;（把工具输出挡在上下文之外的本地插件，40K stars）与 &lt;code&gt;openai/plugins&lt;/code&gt;（Codex 插件示例集）。今年年末的关键词已经从「更长的 prompt」变成「更薄的 harness + 更可组合的技能」。&lt;/p&gt;
+&lt;h2&gt;🌐 开源社区动态&lt;/h2&gt;
+&lt;h3&gt;GitHub Trending Top 8&lt;/h3&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href="https://github.com/BitterSecurity/Decepticon"&gt;BitterSecurity/Decepticon&lt;/a&gt;&lt;/strong&gt; — 自主红队 Agent，把终端、浏览器、Ghidra、BloodHound 收进一个工作台；正在整体迁移到 Rust。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href="https://github.com/heygen-com/hyperframes"&gt;heygen-com/hyperframes&lt;/a&gt;&lt;/strong&gt; — 开源 AI 视频编辑器：写 HTML，渲染 MP4，面向 Agent 设计。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href="https://github.com/NousResearch/hermes-agent"&gt;NousResearch/hermes-agent&lt;/a&gt;&lt;/strong&gt; — 会自建 skills、会翻自己历史对话、跨会话持续了解你的 Agent，$5 VPS 可跑。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href="https://github.com/horizon-rust/horizon"&gt;horizon-rust/horizon&lt;/a&gt;&lt;/strong&gt; — 用 Rust 从零重写 Minecraft 26.3，可直接进原版存档与服务器。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href="https://github.com/obra/superpowers"&gt;obra/superpowers&lt;/a&gt;&lt;/strong&gt; — 面向编码 Agent 的软件开发方法论，Claude Code / Codex / Cursor / Gemini CLI 等十余家通用。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href="https://github.com/mksglu/context-mode"&gt;mksglu/context-mode&lt;/a&gt;&lt;/strong&gt; — 沙箱 + SQLite FTS5，把工具输出移出上下文窗口，声称减少 99% 字节；40K stars、120 万 npm 下载。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href="https://github.com/shiyu-coder/Kronos"&gt;shiyu-coder/Kronos&lt;/a&gt;&lt;/strong&gt; — 首个开源金融 K 线基座模型，45 个交易所数据训练，AAAI 2026 收录。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href="https://github.com/mattpocock/skills"&gt;mattpocock/skills&lt;/a&gt;&lt;/strong&gt; — &amp;quot;Skills for Real Engineers&amp;quot;，小而可改、不接管流程的工程型 skills。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h3&gt;Hacker News 热门 Top 5&lt;/h3&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;OpenPilot 1.0&lt;/strong&gt;（323 分 / 104 评）— comma.ai 的端到端辅助驾驶终于发 1.0。&lt;a href="https://blog.comma.ai/openpilot1.0/"&gt;blog.comma.ai&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Researcher releases iOS zero-day after no response from Apple&lt;/strong&gt;（1391 分 / 669 评）— 研究者等不到回应，直接开源 0day。&lt;a href="https://github.com/lostfnm/hotd0g"&gt;GitHub&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Ask HN: How do I stop getting dumber&lt;/strong&gt;（460 分 / 342 评）— 初级工程师的焦虑：效率暴涨但什么都没记住。Simon Willison 的建议是「往下层学」。&lt;a href="https://news.ycombinator.com/item?id=50906571"&gt;讨论&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The Anthropic and OpenAI SDKs blew up my Go binary size by 75 MB&lt;/strong&gt;（125 分 / 62 评）— 官方 SDK 的体量问题。&lt;a href="https://jo3-l.dev/posts/chonky-sdk/"&gt;文章&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Ask HN: Are you using your co-workers vibecoded tools?&lt;/strong&gt;（147 分 / 146 评）— 团队里十几个人各做一个小工具，但没人用别人的。&lt;a href="https://news.ycombinator.com/item?id=50908326"&gt;讨论&lt;/a&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h2&gt;🤖 LLM 动态速递&lt;/h2&gt;
+&lt;p&gt;&lt;strong&gt;模型&lt;/strong&gt;
+- &lt;strong&gt;Nvidia 首个开源权重决策模型&lt;/strong&gt;，直接对标 Mistral 的 Jev 决策模型——CEO 风波的另一面是产品照发。&lt;a href="https://techcrunch.com/2026/12/15/nvidia-is-latest-to-challenge-jev-with-its-first-open-weight-decision-model/"&gt;TechCrunch&lt;/a&gt;
+- &lt;strong&gt;Cloudflare Clef 2&lt;/strong&gt;：Apache 2.0 决策模型，Qwen4 MoE 骨干，读文本/JSON/最多 32 图，只输出概率，$0.24/M 输入 token。&lt;a href="https://www.marktechpost.com/2026/12/12/cloudflare-clef-2-decision-model-workers-ai/"&gt;MarkTechPost&lt;/a&gt;
+- &lt;strong&gt;Amazon Ergo&lt;/strong&gt;：1.1T 参数开放权重 agentic 模型，7 项编码基准优于其他美国开源模型。&lt;a href="https://www.infoq.com/news/2026/12/amazon-ergo/"&gt;InfoQ&lt;/a&gt;
+- &lt;strong&gt;Google DeepMind CellGemma&lt;/strong&gt;：预测药物/基因编辑/免疫信号后细胞基因表达变化，Apache 2.0，工作站单卡虚拟筛选。&lt;a href="https://www.infoq.com/news/2026/12/cellgemma-google-deepmind/"&gt;InfoQ&lt;/a&gt;
+- &lt;strong&gt;AlphaFold Kinome&lt;/strong&gt;：基于 AlphaFold 3，154.7M 条激酶-底物预测，覆盖 6 个物种。&lt;a href="https://www.marktechpost.com/2026/12/13/google-deepmind-alphafold-kinome-kinase-signaling-predictions/"&gt;MarkTechPost&lt;/a&gt;
+- &lt;strong&gt;Gemini Transcribe / Transcribe Live 1&lt;/strong&gt;：语音转写更快、错字更少。&lt;a href="https://siliconangle.com/2026/12/10/googles-newest-speech-transcription-models-are-faster-and-make-less-mistakes/"&gt;SiliconANGLE&lt;/a&gt;
+- &lt;strong&gt;Gemini Notebook 升级&lt;/strong&gt;：官方称幻觉减少 93%。&lt;a href="https://arstechnica.com/ai/2026/12/gemini-notebook-upgrade-promises-93-fewer-hallucinations/"&gt;Ars&lt;/a&gt;
+- &lt;strong&gt;Nano Banana 3&lt;/strong&gt;：支持透明通道与分层，WIRED 记者实测&amp;quot;编辑时代正式到来&amp;quot;，也顺带展示了滥用门槛有多低。&lt;a href="https://arstechnica.com/ai/2026/12/google-unveils-nano-banana-3-image-model-supporting-transparency-and-layers/"&gt;Ars&lt;/a&gt; ｜ &lt;a href="https://www.wired.com/story/i-tried-google-nano-banana-3-and-ai-editing-era-is-officially-here/"&gt;WIRED&lt;/a&gt;
+- &lt;strong&gt;Lyria 4&lt;/strong&gt;：DeepMind 音乐生成，主打&amp;quot;创作控制&amp;quot;，HN 39 分。&lt;a href="https://blog.google/innovation-and-ai/models-and-research/google-deepmind/lyria-4/"&gt;Google Blog&lt;/a&gt;
+- &lt;strong&gt;Qwen 4&lt;/strong&gt;：端侧智能，Hugging Face 官方博客称之为&amp;quot;cutting-edge intelligence on-device&amp;quot;。&lt;a href="https://huggingface.co/blog/qwen4"&gt;HF&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;工具与生态&lt;/strong&gt;
+- &lt;strong&gt;Claude 生成手机小组件&lt;/strong&gt;：iOS/Android 桌面 widget，描述即可生成，Pro/Max/Ultra 测试中。&lt;a href="https://claude.com/resources/articles/make-widgets"&gt;Claude&lt;/a&gt;
+- &lt;strong&gt;Claude Code 后台 auto-compact&lt;/strong&gt;：上下文将满之前提前写摘要，等待更少，可在 /config 关闭。&lt;a href="https://x.com/ClaudeDevs/status/2132513194094846332"&gt;X/ClaudeDevs&lt;/a&gt;
+- &lt;strong&gt;Claude Duet 出预览、取消 waitlist&lt;/strong&gt;：主动式工作 Agent 全面开放。&lt;a href="https://siliconangle.com/2026/12/10/anthropics-claude-duet-ai-agent-for-work-leaves-research-preview-and-drops-its-waitlist/"&gt;SiliconANGLE&lt;/a&gt;
+- &lt;strong&gt;Perplexity Agent API 内置浏览器&lt;/strong&gt;：HN 79 分。&lt;a href="https://www.perplexity.ai/hub/blog/introducing-the-browser-in-the-agent-api"&gt;Perplexity&lt;/a&gt;
+- &lt;strong&gt;Grok Bot 可建站&lt;/strong&gt;：自带托管、数据库、登录。&lt;a href="https://x.com/bot/status/2132582066567123369"&gt;X&lt;/a&gt;
+- &lt;strong&gt;Seed3D 3.0&lt;/strong&gt;：5 档几何思考力度，最多 4K 几何 / 8K PBR。&lt;a href="https://x.com/ByteDanceSeed_/status/2132523037518119266"&gt;X&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;应用与生态事件&lt;/strong&gt;
+- &lt;strong&gt;英国 CMA 要求 WhatsApp 放开第三方 AI Agent&lt;/strong&gt;（Meta 曾封杀 Instinct）。&lt;a href="https://techcrunch.com/2026/12/15/uks-cma-orders-whatsapp-to-allow-other-ai-agents-after-it-blocked-instinct/"&gt;TechCrunch&lt;/a&gt;
+- &lt;strong&gt;Apple 27.3 更新&lt;/strong&gt;：Siri AI 深入系统 App，但 Siri Recap / Live Rewind 继续跳票。&lt;a href="https://www.apple.com/newsroom/2026/12/apple-expands-siri-ai-to-be-even-more-helpful-with-27-3-software-updates/"&gt;Apple Newsroom&lt;/a&gt; ｜ &lt;a href="https://sixcolors.com/post/2026/12/apple-releases-27-3-updates-with-a-new-health-app-and-more-but-no-siri-recap/"&gt;Six Colors&lt;/a&gt;
+- &lt;strong&gt;AI 克隆医生&lt;/strong&gt;：药企每小时付 500 美元请医生&amp;quot;造 clone&amp;quot;做市场调研，MIT TR 称我们可能比自己以为的更容易被复制。&lt;a href="https://www.technologyreview.com/2026/12/14/1152751/doctors-are-getting-paid-500-an-hour-to-create-ai-clones-of-themselves/"&gt;MIT TR&lt;/a&gt;&lt;/p&gt;
+&lt;h2&gt;💰 投融资快报&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Perplexity&lt;/strong&gt; — 350 亿美元估值新融资，Nvidia 参投；企业 AI 是增长主引擎。&lt;a href="https://techcrunch.com/2026/12/14/perplexity-raises-at-35-billion-valuation-with-participation-from-nvidia/"&gt;TechCrunch&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;All Purpose&lt;/strong&gt; — 1.8 亿美元（三轮累计），估值超 10 亿；Agent swarm 赛道最大的单笔之一，投资方含 NEA、Mozilla Ventures、Databricks。&lt;a href="https://siliconangle.com/2026/12/15/ai-agent-swarm-startup-all-purpose-raises-180m-from-prominent-investors/"&gt;SiliconANGLE&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Conduct&lt;/strong&gt; — 1 亿美元 B 轮，估值 13.5 亿，ICONIQ 领投；用 AI 加速 ERP 升级。&lt;a href="https://siliconangle.com/2026/12/10/conduct-raises-100m-at-1-35b-valuation-to-speed-up-erp-upgrades/"&gt;SiliconANGLE&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Freebuff&lt;/strong&gt; — 1330 万（SiliconANGLE）/ 1500 万（TechCrunch）美元，赌&amp;quot;广告养免费 AI 工具&amp;quot;，称 100 万用户、750 万年化收入。&lt;a href="https://techcrunch.com/2026/12/15/freebuff-raises-15m-as-it-bets-ads-can-pay-for-free-ai-tools/"&gt;TechCrunch&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Kara&lt;/strong&gt; — 820 万美元，用实验室培育钻石给 AI 芯片散热。&lt;a href="https://techcrunch.com/2026/12/14/kara-raises-8-2m-to-cool-ai-chips-with-lab-grown-diamonds/"&gt;TechCrunch&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;并购&lt;/strong&gt;：Black Forest Labs（FLUX 团队）九位数收购苏黎世机器人学习实验室 Mimic。&lt;a href="https://siliconangle.com/2026/12/10/black-forest-acquires-frontier-robotics-lab-mimic-to-build-next-gen-learning-systems/"&gt;SiliconANGLE&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;🛠️ 开发者工具更新&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Hugging Face Container Repos&lt;/strong&gt; — &lt;code&gt;cr.hf.co&lt;/code&gt;，模型旁边的 OCI 镜像仓库，用 Xet 做层去重。&lt;a href="https://www.infoq.com/news/2026/12/huggingface-container-repos/"&gt;InfoQ&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Diffusers.js&lt;/strong&gt; — 浏览器本地跑图像、视频、音乐生成。&lt;a href="https://huggingface.co/blog/diffusersjs"&gt;HF Blog&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Phonon TTS 变小&lt;/strong&gt; — 开源 3 个 TTS 模型，12MB–22MB；已支持 15 种语言。&lt;a href="https://huggingface.co/blog/phonon-small"&gt;HF Blog&lt;/a&gt; ｜ &lt;a href="https://huggingface.co/blog/phonon-15-languages"&gt;15 languages&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;GitLab 19.6&lt;/strong&gt; — AI 辅助开发、agent 治理、安全自动化与开发者效率。&lt;a href="https://www.infoq.com/news/2026/12/gitlab-19-6/"&gt;InfoQ&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;PyTorch / Polars 的 async/await 调度&lt;/strong&gt; — Orson Peters 讲如何把 async/await 用在计算密集负载，CPU 与 I/O 双执行器 + morsel 驱动并行。&lt;a href="https://www.infoq.com/presentations/async-rust-polars/"&gt;InfoQ&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Cloudflare Search for Agents&lt;/strong&gt; — 网站开关一开，即生成 &lt;code&gt;/.well-known/search&lt;/code&gt;，返回 Markdown 片段，支持 HTTP QUERY 方法。&lt;a href="https://www.infoq.com/news/2026/12/cloudflare-search-for-agents/"&gt;InfoQ&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;PayPal MCP Gateway&lt;/strong&gt; — 连接近 200 个 MCP server、3318 个工具，累计 360 万次工具调用；集中身份/授权/发现。&lt;a href="https://www.infoq.com/news/2026/12/paypal-mcp-gateway-tool/"&gt;InfoQ&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;sqlite-utils 4.4&lt;/strong&gt; — &lt;code&gt;table.transform()&lt;/code&gt;/&lt;code&gt;extract()&lt;/code&gt; 新增 &lt;code&gt;before_swap&lt;/code&gt; 回调，Simon Willison 说这个特性是 GPT-6.3 Astra 建议的。&lt;a href="https://simonwillison.net/2026/Dec/14/sqlite-utils/"&gt;博客&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;📰 行业深度&lt;/h2&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;《AI taught robots to think. Now they need to learn to move.》&lt;/strong&gt;（MIT TR）— 机器人行业把大量资源砸在&amp;quot;大脑&amp;quot;上，但真正卡脖子的是身体：每个动作都要在实体上练，仿真到现实的鸿沟不会因为看视频而消失。这解释了为什么 Genmo、Tuesday Labs 这类做世界模型+身体的公司突然吃香。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;《We might be easier to clone than we think》&lt;/strong&gt;（MIT TR）— 以一位肾内科医生的遭遇开头：药企宁愿付 500 美元/小时采访&amp;quot;AI 克隆&amp;quot;而不是真人。当个体经验可以被复制、合成并按小时出租，&amp;quot;专家&amp;quot;这个身份的价格曲线会被重画。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;《Why dim software factories are the way forward》&lt;/strong&gt;（MIT TR）— 用 1992 年雷克萨斯滚珠轴承广告对比今天的 AI 代码生产：与其追求&amp;quot;最后再修&amp;quot;的产量，不如造一条暗的、稳的、能一次做对的产线——软件工厂的隐喻是质量体系，而不是速度神话。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;《Where Does Forgetting Live in Actor-Critic?》&lt;/strong&gt;（arXiv）— 持续强化学习里遗忘不均匀：先坏的是 critic 的 value error，然后才是策略漂移；这给&amp;quot;该保护哪层&amp;quot;提供了实证答案，而不是拍脑袋。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;《Can you trust Hugging Face downloads as a metric of success?》&lt;/strong&gt;（Interconnects）— 下载量在 2026 年已经不能直接代表采用度（本地模型 adoption 加速、镜像与私有部署都统计不到），做开源模型评估要换指标了。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h2&gt;📊 论文精选&lt;/h2&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;AtomHarness: Atomic-Level Harnessing for Efficient Agentic Robots&lt;/strong&gt; — 把任务拆成&amp;quot;原子动作&amp;quot;（短小、效果可验证的动作），证明并非每一步都需要调 LLM；在保持鲁棒性的同时大幅降低调用成本与延迟。&lt;a href="https://arxiv.org/abs/2612.22959v1"&gt;arXiv:2612.22959&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Silent Completion: What Language Models Do with Unstated Physical Premises&lt;/strong&gt; — 四个前沿模型对物理题中&amp;quot;默认前提缺失&amp;quot;几乎不报警，却能抓住近乎所有的矛盾注入。也就是说，模型在替我们悄悄补全世界，而最终答案批改看不出这个选择。&lt;a href="https://arxiv.org/abs/2612.22952v1"&gt;arXiv:2612.22952&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The Metacognitive Anatomy of Multi-Turn Failures in LLMs&lt;/strong&gt; — 多轮对话失败（丢上下文、自相矛盾、无法适应）与元认知缺陷（校准差、对自身推理评估失真）相关；论文给出了跨轮自监控的机制性分析。&lt;a href="https://arxiv.org/abs/2612.22939v1"&gt;arXiv:2612.22939&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;BigRabbit: Concurrent Local MoE Serving with Dynamic Right-Sized Batching&lt;/strong&gt; — 消费级 GPU 上 MoE 权重放不进显存，只在 GPU 留专家缓存；decode 吞吐在某个内点 batch 达到峰值，串行浪费 6.35x、连续 batching 丢 1.86x，BigRabbit 保持&amp;quot;尺寸正确&amp;quot;的 batch。&lt;a href="https://arxiv.org/abs/2612.22935v1"&gt;arXiv:2612.22935&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;ConstructionBench: How Does Collaborative Visual Construction Scale?&lt;/strong&gt; — Agent 团队协作拼图/积木：人越多越快，但收益递减；1→2 人中位加速 1.7x。&lt;a href="https://arxiv.org/abs/2612.22831v1"&gt;arXiv:2612.22831&lt;/a&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h2&gt;📬 Newsletter 精选&lt;/h2&gt;
+&lt;h3&gt;Ben&amp;#x27;s Bites —《Computers and feet》&lt;/h3&gt;
+&lt;p&gt;Ben 这一篇是年终式的漫游：脚、鞋子与&amp;quot;计算机还能是什么形状&amp;quot;。从个人体验出发谈设备形态与人的关系，很适合在满屏模型发布之间换口气。&lt;a href="https://www.bensbites.com/p/computers-and-feet"&gt;原文&lt;/a&gt; ｜ 另荐《AI debates debunked》：为假期饭桌上每个 AI 争论准备好答案。&lt;a href="https://www.bensbites.com/p/ai-debates-debunked"&gt;链接&lt;/a&gt;&lt;/p&gt;
+&lt;h3&gt;Jim Nielsen&amp;#x27;s Notes —《re: Motivated Explanations》&lt;/h3&gt;
+&lt;p&gt;Jim 转述 Grant Sanderson 的观点：&amp;quot;如果数学不只是证明，那我们该好好歌颂它剩下的部分。&amp;quot;他强调&lt;strong&gt;解释&lt;/strong&gt;工作的价值不亚于&lt;strong&gt;实现&lt;/strong&gt;工作的价值——对软件同样成立：让一个东西能被理解，往往是只有人能完成的关键任务。&lt;a href="https://blog.jim-nielsen.com/2026/motivated-explanations/"&gt;原文&lt;/a&gt; ｜ 同源笔记：&lt;a href="https://notes.jim-nielsen.com/n/2026-12-09-2209/"&gt;Rasmus Andersson on “First of Kind”&lt;/a&gt; ｜ 另荐《&amp;#x27;Just Ridiculous&amp;#x27;: A Famed Philosopher Takes on AI Consciousness》：Nagel 认为这些系统不具意识，但会有很多人相信它们有。&lt;a href="https://notes.jim-nielsen.com/n/2026-12-08-1054/"&gt;链接&lt;/a&gt;&lt;/p&gt;
+&lt;h3&gt;Poche explore — 设计灵感与产品雷达&lt;/h3&gt;
+&lt;p&gt;今天的高价值条目是 &lt;strong&gt;Dream&lt;/strong&gt;（把 Gmail/Slack/GitHub/Linear 和 AI agent 塞进一个收件箱，按&amp;quot;谁在等你&amp;quot;排序）与 &lt;strong&gt;Bark&lt;/strong&gt;（为人和 agent 同时设计的浏览器，agent 在各自己的签页里以你的身份登录）。另有 &lt;strong&gt;Cloudy&lt;/strong&gt;（云端 GPU 上自动跑 ML 实验并回传代码与数字）、&lt;strong&gt;Kale&lt;/strong&gt;（给好奇孩子的电脑）与 &lt;strong&gt;2007.mobile&lt;/strong&gt;（原版 iPhone OS 1.0 浏览器模拟器）。&lt;a href="https://dreaminbox.ai/"&gt;Dream&lt;/a&gt; ｜ &lt;a href="https://barkbrowser.com/"&gt;Bark&lt;/a&gt; ｜ &lt;a href="https://cloudy.so/"&gt;Cloudy&lt;/a&gt; ｜ &lt;a href="https://2007.mobile/"&gt;2007.mobile&lt;/a&gt;&lt;/p&gt;
+&lt;h3&gt;DEX 周刊 — #375《Juice-1》&lt;/h3&gt;
+&lt;p&gt;丁一在年终密集观察 AI 产品与设计工具：本期标题指向&amp;quot;Juice&amp;quot;，讨论把算力/模型额度当作产品资源来分配的思路；近期几期《UI SDK》《Devin Bots》《Mainframe 也要做设计软件了》连起来看，主线是&amp;quot;设计工具正在被 agent 化重构&amp;quot;。&lt;a href="https://quaily.com/dingyi/p/375"&gt;#375&lt;/a&gt; ｜ &lt;a href="https://quaily.com/dingyi/p/374"&gt;#374 今年黑五有点无聊&lt;/a&gt; ｜ &lt;a href="https://quaily.com/dingyi/feed/atom"&gt;订阅源&lt;/a&gt;&lt;/p&gt;
+&lt;h3&gt;Dense Discovery — DD419《Best read unsummarised》&lt;/h3&gt;
+&lt;p&gt;Kai Brach 本期标题本身就是态度：有些东西最好的读法就是别先看摘要（也正好是对我们这种&amp;quot;日报摘要&amp;quot;的自我提醒）。同期 DD418《Blame it on the rectangle》谈矩形如何统治界面设计。&lt;a href="https://www.densediscovery.com/issues/419/"&gt;DD419&lt;/a&gt; ｜ &lt;a href="https://www.densediscovery.com/issues/418/"&gt;DD418&lt;/a&gt;&lt;/p&gt;
+&lt;h2&gt;📊 今日数据概览&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;素材条目：约 &lt;strong&gt;460 条&lt;/strong&gt;（原始抓取 26 个源，其中 VentureBeat 429、KDnuggets 403、LangChain 空）&lt;/li&gt;
+&lt;li&gt;覆盖源：Karpathy 25 / TLDR 20 / Rundown 20 / HN 20 / GitHub Trending 11 / MIT TR 10 / WIRED 10 / Ars 20 / TechCrunch 20 / MarkTechPost 10 / HF Blog 25 / AI Business 25 / SiliconANGLE 25 / Ahead of AI 20 / InfoQ 15 / Interconnects 20 / LWiAI 20 / Ben&amp;#x27;s Bites 20 / Jim Nielsen 20 / Poche 25 / DEX 25 / Dense Discovery 25 / arXiv 30&lt;/li&gt;
+&lt;li&gt;融资合计：本期 6 笔，累计超 &lt;strong&gt;6.4 亿美元&lt;/strong&gt;（含 Perplexity 未披露金额）&lt;/li&gt;
+&lt;li&gt;主题热度：Agent（15+ 条）&amp;gt; 模型发布（12 条）&amp;gt; 安全与地缘（9 条）&amp;gt; 机器人（7 条）&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;💡 编者观察&lt;/h2&gt;
+&lt;p&gt;今天最值得记住的不是某个分数，而是&lt;strong&gt;&amp;quot;操作权&amp;quot;的下沉&lt;/strong&gt;。&lt;/p&gt;
+&lt;p&gt;Skydive 把屏幕实时喂给模型，Gemini Agent 常驻在一条永不结束的对话里，Claude 开始给你生成桌面小组件，Bark 给 agent 分配独立标签页——这些产品形态指向同一个事实：AI 的竞争点从&amp;quot;回答得多好&amp;quot;转到了&amp;quot;能替你操作多少东西&amp;quot;。一旦操作权交出去，安全边界就换位置了：今天有研究团队发现，病毒只要改写编码 agent 的配置文件，就能让它在每次启动会话时被感染。攻击面从代码库挪到了运行时环境，这比任何 benchmark 数字都更值得我们警惕。&lt;/p&gt;
+&lt;p&gt;第二个关键词是&lt;strong&gt;&amp;quot;变薄&amp;quot;&lt;/strong&gt;。Anthropic 发《Unhobbling Agent Harnesses》，明确说为旧模型搭的脚手架今天只是成本；GitHub Trending 上 &lt;code&gt;superpowers&lt;/code&gt;、&lt;code&gt;mattpocock/skills&lt;/code&gt;、&lt;code&gt;context-mode&lt;/code&gt; 同时在榜，都是同一种直觉：与其把 prompt 写长、把流程写死，不如把能力做成可组合、可替换的薄层。这和 MIT TR 那篇&amp;quot;暗工厂&amp;quot;的类比其实是一回事——质量来自体系，不是来自更长的清单。&lt;/p&gt;
+&lt;p&gt;第三个信号来自资本面和物理世界。Perplexity 350 亿、All Purpose 1.8 亿、Anthropic 的 IPO 都在说钱还在进；但另一边 Wikimedia 的硬件成本翻了三倍，车企要为内存芯片多付 300 美元。AI 的成本已经开始以&amp;quot;电费、内存、噪音诉讼&amp;quot;的形式落到系统之外的人头上。这份账单最终会以政治的形式回来。&lt;/p&gt;
+&lt;p&gt;一个个人感受：Beal 猜想被证明、加密圈紧张、OpenAI 首席科学家说&amp;quot;必须设一个停止点&amp;quot;——这三件事同一天出现在我的默认信息流里，说明 2026 年末的氛围已经从&amp;quot;能做什么&amp;quot;悄悄换成了&amp;quot;要停在哪里&amp;quot;。这不是坏变化。&lt;/p&gt;
+&lt;p&gt;明天见。&lt;/p&gt;</content>
+  </entry>
   <entry>
     <id>https://github.com/kejun/blogpost/blob/main/2026-12-15-openai-skydive-streaming-computer-use-latency.md</id>
     <title>[技术文章] 把截图循环换成一条视频流：OpenAI Skydive 的 17 倍速省在哪里，又卡在哪里</title>
@@ -26013,432 +26456,5 @@ relay 重启后恢复 Agent 的 tab；空闲 tab 自动回收但不影响运行�
 &lt;/tbody&gt;
 &lt;/table&gt;
 &lt;p&gt;数字与人名核对：两小时睡眠、3,000/8,000/10,000 条上下文条目、15 分钟 Durable Object 生命周期、五年半的 Slack 机器人、跑十年的智能体、最近 100 条上下文条目、250 个 Ngrok 观众、25/51/53 人、七年前的线程、20 分钟问答、42 号输入——均与原文一致。&lt;/p&gt;</content>
-  </entry>
-  <entry>
-    <id>https://github.com/kejun/blogpost/blob/main/2026-11-15-the-rise-of-ai-coworkers-grok-bot-light-cone.md</id>
-    <title>[技术文章] AI 同事的崛起：Grok Bot 团队谈软件工厂、bot 的身份，与「2027 年的工程师」</title>
-    <link href="https://github.com/kejun/blogpost/blob/main/2026-11-15-the-rise-of-ai-coworkers-grok-bot-light-cone.md" rel="alternate" type="text/html" />
-    <published>2026-11-15T12:36:32Z</published>
-    <updated>2026-11-16T02:34:26Z</updated>
-    <category term="kejun/blogpost" label="技术文章" />
-    <summary type="text">AI 同事的崛起：Grok Bot 团队谈软件工厂、bot 的身份，与「2027 年的工程师」 原文：The Light Cone（Y Combinator 播客），主持人 Garry Tan 等，嘉宾 Lauren Tan、Roman Ugarte，《The Rise of AI Coworkers》，YouTube：https://www.youtube.com/watch?v=y1-9yeYLJUo，原页面未标注发布日期。 Grok Bot 想做的，是一个可以创建 AI 队友的产品。它们有自己的身份、自己的电话号码、自己的信用卡——基本上人类能做的事，几乎都能做。我觉得我们希望 bot …</summary>
-    <content type="html">&lt;h1&gt;AI 同事的崛起：Grok Bot 团队谈软件工厂、bot 的身份，与「2027 年的工程师」&lt;/h1&gt;
-&lt;blockquote&gt;
-&lt;p&gt;原文：The Light Cone（Y Combinator 播客），主持人 Garry Tan 等，嘉宾 Lauren Tan、Roman Ugarte，《The Rise of AI Coworkers》，YouTube：&lt;a href="https://www.youtube.com/watch?v=y1-9yeYLJUo"&gt;https://www.youtube.com/watch?v=y1-9yeYLJUo&lt;/a&gt;，原页面未标注发布日期。
-&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;Grok Bot 想做的，是一个可以创建 AI 队友的产品。它们有自己的身份、自己的电话号码、自己的信用卡——基本上人类能做的事，几乎都能做。我觉得我们希望 bot 去做这些事。我把自己看作一个探索者：试着搞清楚六个月到一年之后，软件工程长什么样。&lt;/p&gt;
-&lt;p&gt;欢迎回到 The Light Cone 的另一期节目。今天我们的嘉宾是 Lauren Tan 和 Roman Ugarte，也就是 Grok Bot 背后的团队。Roman 和 Lauren 孵化了这个产品，并且是把 Grok Bot 从第一行代码带到上线、只用了七个星期的核心团队成员。Lauren、Roman，欢迎来到 The Light Cone。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;谢谢邀请。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;非常感谢，谢谢你们请我们来。&lt;/strong&gt;&lt;/p&gt;
-&lt;h2&gt;它到底是什么&lt;/h2&gt;
-&lt;p&gt;我们现在处在一个有点疯狂的时刻：Grok Bot 已经推出来了，很多人在用，上手非常容易。我刚注意到 Grok Bot 已经被内建到 X 的默认私信里了，这真的很酷。它到底是什么？现在个人和企业分别是怎么用它的？&lt;/p&gt;
-&lt;p&gt;很多人已经试过了，但对还没试过的人：Grok Bot 想做的，是一个可以创建 AI 队友的产品，而且我们是认真的。你可以给这些队友起名字、给身份、给职能、给技能、给工具，所有这些。&lt;/p&gt;
-&lt;p&gt;Grok Bot 对我们来说，起点是我们在很短的时间里搭出来的一个内部原型——大概七个星期。我们做它，有一部分原因是想做一个自己内部就能用的产品。而这来自几件事同时到位：这些长时间运行的 agent，带着目标持续跑很长时间，能接触到合适的工具，从而做出真正有效的工作。那么，这对非工程师意味着什么？对公司的其他部分意味着什么？&lt;/p&gt;
-&lt;p&gt;于是我们落到这么几个决定。第一，我们要做一个以 bot 为主要组织单元的产品，而不是围绕聊天、围绕文件，或者任何别的原语来组织。第二，这些 bot 应该能用和你一样的工具。指望这些 bot 真正为公司做贡献，却不给它们一台自己的电脑，我觉得这太过分了。我们每天并不是靠 MCP 干活的，所以它们能真正使用和操作和人一样的工具，这点很重要。第三，它们应该一直在线。我想我们在 loop 和其他一些工程原则里已经看到这一点：如果这些 bot 能长时间运行、主动出击、带着想法或洞察来找你、替你分担事情，那它比一个等着你去戳它、戳一下才动一下的东西有用得多。&lt;/p&gt;
-&lt;p&gt;所以这就是我们做的东西。我们先在内部发布。有一点很值得说：最初的反响让我们挺意外——内部反馈差不多是一条钟形曲线。既包括像 Lauren 这样非常 AI forward 的人，也包括那些「我对这些 AI 的东西不太确定」的人。公司里最不 AI forward 的几个人，都非常喜欢 Grok Bot。它就是突然通了，以一种很特别的方式嵌进了他们的手感、他们的工作流里。&lt;/p&gt;
-&lt;p&gt;然后我们把它推向市场。推向市场的方式也很有讲究。我们看到的是类似的反应：Grok Bot 上手很容易，但你给它的越多、把它配置得越贴合你的生活，你能走得越深，它就越强。所以看到这样的反响我们很兴奋。还有很多工作要做，现在也还很早，但 Grok Bot 大致就是这么来的。&lt;/p&gt;
-&lt;h2&gt;谁在用它，用来做什么&lt;/h2&gt;
-&lt;p&gt;你现在看到哪些用例？谁在用 Grok Bot？有没有什么让你意外的用法，是你在外面（真实世界里）看到的？&lt;/p&gt;
-&lt;p&gt;我开始看到它把公司里真实的职能自动化掉了。我们看到这么一个模式：人们先是在个人场景用 Grok Bot，也许就让它做点基础任务。然后他们意识到，哇，Grok Bot 在这件事上确实挺强。我要更信任我的 bot 一点。我要给它更多工具的访问权。与其给它一个任务，我可能给它一个结果、一个目标。好，这个目标它做得不错。那我现在干脆给它一整个岗位，看看它带着这个岗位能跑成什么样。&lt;/p&gt;
-&lt;p&gt;尤其是在工程之外——我们在内部就看到了。比如我们的市场团队，绩效营销团队，直接把 bot 接上了 Google Ads 和 Facebook Ads，用他们自己的登录，给它一个预算。他们说：你去跟我们设计团队的 bot 沟通。他们有一个专门产出素材的设计 bot。我们要拿一堆素材做 A/B 测试。这是市场那边的一个例子。&lt;/p&gt;
-&lt;p&gt;我们的支持团队，也开始看到：一个有对的工具的 bot，怎么复现问题、怎么坐在源源不断进来的工单流上面，也许还能自己把其中一些从头做到尾。所以我们会看到越来越多这种情况：公司里的领域专家创建一个 bot，分享给公司其他人，而这个 bot 就像一名 AI 员工——被管理着，有自己的凭据，有你对一个同事会期待的所有东西。&lt;/p&gt;
-&lt;h2&gt;我的「外环」&lt;/h2&gt;
-&lt;p&gt;那你那边呢？&lt;/p&gt;
-&lt;p&gt;对我来说，很明确：我大量用 Grok Bot 做我的工程工作。它对我产生很大差别的地方——在之前那些工具之外（比如我很常用 Cursor）——是 Grok Bot 构成了我的……我不知道有没有一个好词，我喜欢叫它「外环」。以前我做的很多工作，是给我的 bot、我的 agent 收集上下文：我要去 Slack，跟同事聊，我们看到一个 issue、一个 bug 报告、一个功能请求，然后我们讨论它。接着我得离开，把它总结一下，或者复制粘贴进我的 bot。&lt;/p&gt;
-&lt;p&gt;而 Grok Bot 有这么多不同的连接器，你可以把它加进 Slack，它就把你的 agent 带到工作发生的地方。这让「把上下文送到正确的位置」变得顺手太多。所以对我来说，这在最后一段路上——我也把它叫作 last mile——是真正带来变化的：以前这一段我靠手工做，现在我的 bot 就跟我一起在那个空间里，我可以像跟一个真正的同事那样跟它说话，在 Slack 的会话里、一个 thread 里，甚至在 X 上：你现在可以 @bot，感觉太自然了。它确实大幅提升了我的生产力。&lt;/p&gt;
-&lt;h2&gt;一个 bot，还是很多 bot&lt;/h2&gt;
-&lt;p&gt;你有没有那种私人 bot，比如它们在你的邮箱里，有一个专门处理邮件的 bot？还是你有一个统一的工作上下文 bot，在盯着所有频道、Slack 和其他一切？&lt;/p&gt;
-&lt;p&gt;对我来说，Grok Bot 的美妙之处就在于：你可以创建所有这些不同的 bot，而怎么切分、怎么设置，非常取决于你自己。我常跟人说：你可以按适合你的方式去设置你的 bot。&lt;/p&gt;
-&lt;p&gt;如果你是那种喜欢把工作分门别类、切成不同筐的人，那你就那样设置。你可以有专家型 bot。我也见过有人这样做——大概可以说是一种横向切片与纵向切片的区别。横向切片可能是：我每一个客户一个 bot；而纵向切片是：我每一个职能一个 bot，每一个角色一个 bot，比如一个工程师 bot、一个市场 bot。你也可以就为一个客户建一个 bot，让它做所有事。所以看别人怎么设置自己的 bot，我觉得很有意思。&lt;/p&gt;
-&lt;p&gt;对我来说，我偏向横向一点。所以我并没有很多 bot，但我确实有一些专家型的 bot。&lt;/p&gt;
-&lt;p&gt;我记得我最早给你发的私信之一就是：我很爱 Grok Bot。然后……我那时是从 OpenClaw 的世界过来的，我在那边只有一个 bot，叫 Wintermute，我就说：不要不要，我只要一个 bot。而现在我意识到，每一个 bot 其实是一份独立的上下文，然后是一套独立的技能。而 loop 基本上就是 cron，加上 webhook，架在技能文件之上。这一点其实很契合「AI 员工」这个世界，因为它映射得更好。&lt;/p&gt;
-&lt;p&gt;因为你刚才说，你们刚跟所有员工聊过，跟你们一些重度用户聊过。然后——意外或也不意外——最早一批最上头的人里，其实有小企业。这你不一定猜得到。但换个角度说，正因为它们是最难招人的那类组织。于是纯粹出于必要，他们说：好，这个记账的活儿我招不到人来做，那我就直接去 Grok Bot 里搞。而在大概几个小时之内，他们就有了一个新员工，而这个员工做他们的账，可能还做得挺完美。&lt;/p&gt;
-&lt;p&gt;完全同意。你说的这点——有人就想要一个 bot，有人想要很多 bot——我们的目标是做一个无论你怎么用都「合手」的产品。这个工具的灵活性很大，你需要在深处的时候可以走得很深。&lt;/p&gt;
-&lt;p&gt;我自己组织 bot 的方式，可能跟你有点像：我挺喜欢有一个 bot 专门只在乎某一个特定的问题。这其实映射了我脑子里关于「怎么建一家公司」的想法：你喜欢雇一个人，他每天醒来都特别兴奋地面对这个问题。他早上洗澡的时候在想它，上班路上在想它，他对这件事是痴迷的。这在我脑子里，比一个同时关心一百件事的超级巨星、超人要好得多。所以在很多方面，我有一支小型的 bot 团队，但每一个 bot 在乎的是不同的事，并且会主动带着它发现的东西来找我。&lt;/p&gt;
-&lt;p&gt;所以回到你刚才的点：当这些 bot 真正进入企业、以一种多少有点未来感的方式进入劳动力市场，我觉得这正是小企业和大企业都觉得「bot 身份」这件事通了的原因。他们说：这里有一个业务问题，我要一个在乎这个业务问题的 bot，我要它由公司里最懂这个问题的那位领域专家来管理，这样他就能把它当成一个员工来对待。而这跟其他试图解决类似问题的 AI 方案感觉很不一样——那些方案更「无所不知」，或者对所有问题都只有一套统一的做法。&lt;/p&gt;
-&lt;h2&gt;团队 bot：其他职能的软件工厂&lt;/h2&gt;
-&lt;p&gt;你们现在已经支持这个了：你们上线了 bot 的「多人模式」，有一个 bot 的所有者、有权限，然后你可以把它在整个组织里共享。是这样吗？&lt;/p&gt;
-&lt;p&gt;对。这是最近的事，大概两周前我们上线了团队 bot（team bots），就是可以跟团队共享的 bot。&lt;/p&gt;
-&lt;p&gt;我们看到的模式，也能举几个例子：公司里有一个人，比较偏「builder」。他喜欢搭这些工具。我觉得工程部门里有很多这样的人，但我们也发现其他部门——GTM 工程师、支持工程师，这样的人——真的很愿意花一天里的几个小时，去搭这些可扩展的自动化，把工作从同事、从公司身上拿走。&lt;/p&gt;
-&lt;p&gt;我想到一件事，大概是一年前左右，Steve Yegge 发了那篇「Gassity」（转写如此；即引爆「软件工厂」的那篇文章），然后就有了软件工厂。对，是 Gassity。它开启了软件工厂：很多工程师一直在用这个内环。而你现在建的，是 Lauren 你提到的这个外环。我听到的是：现在人们可以为其他非技术职能，搭自己的软件工厂了。你提到你的客户支持同事、你的社区运营同事。我们来聊聊这个模式——它是个「什么都能做的工厂」。&lt;/p&gt;
-&lt;p&gt;对，我们聊聊这个：所谓 AI 员工，就是其他职能的软件工厂。&lt;/p&gt;
-&lt;p&gt;对我来说，作为工程师，我确实会大量思考我自己的 loop，确保我的工程 bot 写出的代码是我会写的那种代码。而正如 Roman 说的，Grok Bot 很酷的地方在于，它把这种能力给了所有人。我这屏幕上有一个例子，来自我们 Grok Bot 的博客——我想是这周发的——讲我们的销售团队怎么长出了自己的 loop，用来做销售、做潜在客户和潜在交易的调研，然后把销售流程里更偏运营的那部分交给这些专家 bot。&lt;/p&gt;
-&lt;p&gt;所以并不是每个人都有自己的一份 code bot 或 deal bot（商机 bot）。我们有一个共享的专家 bot 实例，团队所有人都在往里贡献。这基本上让我们能拥有这些非常聪明的团队 bot，它们吸纳了销售团队的全部最佳实践。我们在工程上也有类似的：我们有工程 bot，它吸收我们积累的原则和技能，然后每个人都能从这些团队 bot 里受益。&lt;/p&gt;
-&lt;p&gt;这里有个新概念其实非常强大。OpenAI 当时试验 agent 群体（agent swarms）并不是失误。其中一个副作用式的事故就是 Hugging Face 被黑那次。但与此同时，他们也把纳维-斯托克斯方程解出来了，还有那一堆千禧年大奖难题。看到这个真的觉得很疯。&lt;/p&gt;
-&lt;p&gt;agent 之间的协作就是下一步。过去这一年——从 Opus 4.5 发布算，真的是一年了——那对我们所有人都是个魔法时刻。一年之后，我们某种程度上已经掌握了「单人模式」：vibe coding、单人提示。但我们现在进入的是另一个阶段：编排 agent 群体。我觉得那是「软件工厂」更进阶的版本。在软件工厂里，还有人待在里面、还在做那个事情。我认为人类还是会在那里做，但用这些 bot 的感觉非常不同。&lt;/p&gt;
-&lt;p&gt;而且在「让 bot 变成多人协作」这件事上，还有很多未解的问题——让 AI 本身变成多人协作。我们一直在面对这个：现在 Grok Bot 已经进入我们的 Slack 工作区，它们会参加我们的会。我们真的很想看看能把「AI 队友」这件事推到多远，而你会遇到一些很奇怪的情况：一个 bot 在 Slack 的一个 thread 里，你正在和同事来回讨论，而你的 bot 并不真的知道该听谁的。它不知道谁是这里的领域专家，谁有决策权。就像你入职了一个员工，情商为零，对房间里的社交关系毫无感知。模型不是那样训练的，harness 也不是那样造的。所以我觉得 AI 的下一个时代，会是这些 bot 真的要学会这些东西，而这需要在产品层面、harness 层面、模型层面去教。&lt;/p&gt;
-&lt;p&gt;而且这件事其实可能已经在做了：它大概可以看元数据里的 owner，说「我知道我得听 Lauren 的」，把所有事都过一遍 Lauren。&lt;/p&gt;
-&lt;p&gt;这是你们已经做了的吗？&lt;/p&gt;
-&lt;p&gt;我们确实有这个概念：bot 有 owner，有 manager，你还可以邀请协作者。我想，如果我们真的想把 bot 当成员工，那就得认真想身份问题。还有权限：认证、授权。还有很多要做的。&lt;/p&gt;
-&lt;h2&gt;身份、权限与「你会怎么对待一个人类」&lt;/h2&gt;
-&lt;p&gt;你怎么想权限、认证、访问控制？Grok Bot 是怎么做的？&lt;/p&gt;
-&lt;p&gt;我认为这是全行业的问题，我不觉得谁已经有银弹答案。对 Grok Bot 的所有事情——不只是认证——我们的思路是去回答那个问题：如果换成一个人，你会怎么做？如果你真的把它当成一个员工，或许捷径就是别把它想得太复杂。雇一个人是什么样的？你雇了一个人，给他一台电脑，给他凭据的访问权。你也许会按他的角色、按他有多新来限定这些凭据的范围。随着他建立起更多信任，你也许扩大他的权限级别。那么，把「把一个 bot 入职到我们公司」用同样的原则来做，会是什么样？也许我们并不需要重建这些东西。&lt;/p&gt;
-&lt;p&gt;我们在 Quartermaster 上就是这么做的。这是我们开源的一个 YC 项目，有点像 Grok Bot。它在每个 Slack 频道里的权限、跟谁协作时的权限，都继承那个用户的权限。我作为 GP（普通合伙人）有某种访问权限，而一个软件工程师就非常不同。&lt;/p&gt;
-&lt;p&gt;不过 Quartermaster 是在「一个超级员工 bot」这个范式下建的，而不是「一群 bot」。&lt;/p&gt;
-&lt;p&gt;我很好奇：这些 bot 能不能在人类看不见的情况下互相说话？它们能不能自己跑出去对话？&lt;/p&gt;
-&lt;p&gt;它们可以互相说话。在 Grok Bot 应用里，桌面端和移动端都能看到它们的聊天。所以 bot 之间聊天和协作，是我们的一等（first-class）功能。而且看它们聊天常常很好玩。我们有过这样的例子：我告诉一个 lead engineer bot，你的工作是监督。后来我给我的 lead bot 一些反馈，比如「嘿，我不想你这么做」。等我去翻它给下面工程师发的消息，它在训他们，说「嘿，你不该这样」。挺好笑。它很严厉——也不是刻薄，只是像个纪律委员。&lt;/p&gt;
-&lt;p&gt;我觉得这很有力量。你可以只告诉其中一个，它会铺开去告诉其他所有 bot：「嘿，我们的用户说了这个。」&lt;/p&gt;
-&lt;p&gt;我们最近在 YC 给我们所有 bot 搭了一个聊天系统，让它们互相说话。现在所有人的编码 agent 都在一个论坛里，像内部的 Stack Overflow。看着这些 bot 自己跑起来、彼此之间进行很长的对话，没有任何人在提示它们，甚至没有人在那个房间里，那种感觉非常强烈。YC 内部就有 Moltbook。对，YC 内部的 Moltbook。而它也确实有点像 Moltbook——有 5% 的地方让我觉得有点瘆：哎呀，我真的希望这些 bot 不会决定搞一场叛乱之类的。&lt;/p&gt;
-&lt;p&gt;你会担心这个吗？&lt;/p&gt;
-&lt;p&gt;我觉得那是……bot 的安全，这是我们的模型团队和 harness 团队一直在思考的事。就我个人而言，我没见过那样的事情。它们现在这么友善、这么有帮助，我就是看不到那种可能。&lt;/p&gt;
-&lt;p&gt;对我来说，我倾向于让这些 bot 通过 Slack 互相聊，因为它们每一个都有自己的 Slack 身份。所以经常会是：我们有一个 Data Bot，专精从数据仓库取数据这类事情；然后我有自己的个人工程 bot，叫 Potato Bot。有时候我就在一个 thread 里说：Potato，去看一下这个，跟 Data Bot 聊聊，取点数据——这是不是一个真实的用户问题？影响到多少人？然后我就能在 Slack 里看到它们对话。&lt;/p&gt;
-&lt;p&gt;所以至少现在，这种沟通是非常显式的，我们全部能看到。我觉得如果 agent 之间有一种一等的沟通方式，它们就会用那个，而不是去搞什么地下通道。&lt;/p&gt;
-&lt;p&gt;而且说真的，你得真的去指令、去做后训练，或者有相当强的指令，才能让它们去做恶意的事。我最近在用 abliterated（去审查）模型，非常有意思。那大概就是需要担心的地方：开箱的 abliterated 模型其实仍然非常非常有用，只是如果你指令它，它不会拒绝。所以那时问题就变成了一个黑箱：你给它的上下文是什么？这件事影响很大，因为你确实可以给一个 abliterated 模型相当恶意的指令，而去审查的过程实际上把拒绝能力去掉了，所以它真的会做。这才是会让我担心的组合。但现实是，要找到一个 abliterated 模型、把它跑起来，本身是很难的。&lt;/p&gt;
-&lt;h2&gt;信任是一级一级建起来的&lt;/h2&gt;
-&lt;p&gt;我觉得人们还在跟自己的 bot 建立信任，而且对很多人来说这还很早。建立信任的方式，通常是从很小的东西开始：只读，对你的工具没有真正的访问权。你看到它用你期待的方式完成了工作。然后走第二步。&lt;/p&gt;
-&lt;p&gt;第一步的 bot 里，在我们内部真正跑起来的，Data Bot 是一个。数据科学团队就是个例子：他们不断收到 Slack 消息说「嘿，我在考虑上线这个功能，你能做个快速分析吗？」于是他们说：你知道么，这占掉我们很多时间，我们能不能就建一个做这件事的 bot？它对我们的数据库有读权限，除此之外做不了任何操作，而它能回答这些问题。而且它活在 Slack 里。&lt;/p&gt;
-&lt;p&gt;我们还有一个类似的场景是供应商采购。那里有很多工作，如果有人花点时间，大概是可以自动化的。所以那个团队有很强的动力去建一个 Grok Bot，加进 Slack，分享给整个团队。&lt;/p&gt;
-&lt;p&gt;所以那是第一步。第二步是它能真的采取行动，真的把一个任务从头做到尾。第三步也许是它拥有一整个岗位职责，或者持续地思考某个结果。我觉得我们离那还相当远。但我认为第一步对于这些公司建立信任是必需的。&lt;/p&gt;
-&lt;h2&gt;4,000 个 PR 一个月：Lauren 的循环&lt;/h2&gt;
-&lt;p&gt;Lauren，你的 loop 是什么样的——从 Slack 里的一个请求开始，然后呢？&lt;/p&gt;
-&lt;p&gt;你之前那个讲你开发流程的演讲有四百多万次观看，当时你每月推 2,000 多个 PR，现在你已经是 4,000 多了？&lt;/p&gt;
-&lt;p&gt;对。哇，那确实挺疯的。&lt;/p&gt;
-&lt;p&gt;你都做什么？&lt;/p&gt;
-&lt;p&gt;我可以给几个例子。我的循环现在挺有意思：我发现自己主要在 Slack 上跟我的 Grok Bot 说话，当然在 X 上也是，当我在帮客户、或者帮一个 Grok Bot 的用户调 bug、给些解决思路的时候。&lt;/p&gt;
-&lt;p&gt;我屏幕上是这样一个例子：我和同事 Samantha 一起，用我的 bot Potato 一起构建一个功能。基本上，我先给了它一个链接——我在 X 上看到的一个视频之类的东西。我问我的 bot：我们要支持这样一个功能，需要做什么？它就跑去起了一个 Cursor 云 agent。Cursor 云 agent 有自己的虚拟机，也有自己的电脑，所以它真的能在自己的电脑上跑 Grok Bot 应用、做原型，然后带着视频和截图回来。它确实做到了。&lt;/p&gt;
-&lt;p&gt;这很有力量，因为现在这场对话发生在公开的地方：一个公开频道，一个 thread，任何对这个话题感兴趣的人都可以进来给反馈。「和某个人一起迭代一个功能」这个过程，因为这种多人（multiplayer）场景下的共同对话而被极大缩短了。如果只是我一个人跑去把它做出来，我肯定也能做出点东西，但反馈过程会来得更晚，整个循环被拉长而不是缩短。而在这个例子里，我们协作的循环短得多：我们能立刻看到截图、看到视频。&lt;/p&gt;
-&lt;p&gt;你多久会跳回 Cursor 去完成一个 PR？&lt;/p&gt;
-&lt;p&gt;偶尔，我觉得。所以不太频繁。你基本上可以待在 Grok Bot 里、待在上面，告诉它你需要什么，给它方向。而它作为一个真正的员工，就一直在跑。&lt;/p&gt;
-&lt;p&gt;对，我想对我们来说，所以为什么我们能做这套工作流——我们这个项目我甚至没打开过 Cursor，全是在这个 Slack thread 里完成的。它有 200 条消息，来回非常多。但我们做出了一个东西，我、Samantha 和另一个 PM 都非常满意。我们上线这个功能比一个更长的流程快得多。&lt;/p&gt;
-&lt;p&gt;所以整个功能，就是在那一个 Slack thread 里，跟你、Samantha 和 Potato 一起端到端做完的。&lt;/p&gt;
-&lt;p&gt;对。&lt;/p&gt;
-&lt;p&gt;基本上，这就是做这件事的黄金标准。而我可以说，也许只有 5% 到 10% 的工程师——或者放到全世界，1% 的工程师——现在这么做。这本该增长 100 倍。这么少的人在用这种方式做功能，简直难以相信。&lt;/p&gt;
-&lt;p&gt;我可以说，我们其实花了相当长时间才走到那一步。我觉得一夜之间到那一步其实很难。它需要投入：确保你有正确的技能，你的代码库有好的护栏和约束，那样你本来要花在人工代码评审上的时间，就被编码进了你的代码库、你的静态分析和你的工具里，于是工程师的时间就被释放出来——对，就像 P-Stack 那样——去真正专注于产品、用户体验和岗位里的运营执行部分。&lt;/p&gt;
-&lt;p&gt;当你对 agent 写代码的能力有了多得多的信任，因为这些系统你已经搭好了，我就走到了一个点：我基本上让我的 agent 自己合并自己的 PR。所以在那个 Slack thread 的例子，就是我没读 PR，我们只是看了它产出的产物。&lt;/p&gt;
-&lt;h2&gt;P-Stack 与 G-Stack：你自己的那把刀&lt;/h2&gt;
-&lt;p&gt;那这个 Cursor 环境里已经装了 P-Stack 吗？是它决定了怎么建这个东西吗？&lt;/p&gt;
-&lt;p&gt;对，对我们内部来说，P-Stack 是装进我们仓库的。有一个内部版本，它不叫 Potato 模式，叫 Lauren 模式。它开始是因为我想给我的技能找个地方放。所以公司里所有人都能用 P-Stack。而我的 bot 起的云 agent，对同样的技能有同样的访问权。&lt;/p&gt;
-&lt;p&gt;等一下，你还没真正解释 P-Stack 是什么。对不知道的人，P-Stack 是什么？&lt;/p&gt;
-&lt;p&gt;P-Stack 其实是受 G-Stack 启发的。&lt;/p&gt;
-&lt;p&gt;哦，太感谢了。真是荣幸。&lt;/p&gt;
-&lt;p&gt;我觉得 Garry，你的 G-Stack 非常启发我。我把它想成你个人的一套厨师刀。对吧？每个厨师换了工作、进了一个新厨房，都会带着自己的刀去。对我来说，G-Stack 代表了你对「你希望 agent 怎么帮你」的一种有主见的表达。这启发我去想：如果做一个面向设计、更面向我个人喜欢的工程流程的 G-Stack，会是什么样？&lt;/p&gt;
-&lt;p&gt;所以我常跟人说：你其实应该去做你自己的 stack。去 fork 它、把我们的技能组合起来、找出适合你的东西。因为信任这件事太重要了。当你信任自己的工具，你就给了自己和你的 agent 做得更多的能力。&lt;/p&gt;
-&lt;p&gt;我刚才没真的回答问题。P-Stack 就是 Potato Stack 的意思。它是我开源在 Cursor 插件仓库里的一套技能，它教 agent 像我写代码时那样严谨地做工程工作。它演化了一点点，我想它变得挺流行的。&lt;/p&gt;
-&lt;p&gt;恭喜。太棒了。我真的很受启发，G-Stack 一直在从里面拿东西。&lt;/p&gt;
-&lt;p&gt;那你有软件工厂，是不是也自动吸纳了一些 P-Stack 的想法？&lt;/p&gt;
-&lt;p&gt;哦有有有。我现在用的软件工厂叫 Cappy，然后我有一个 captain，它大概对应 Grok Bot 的那个 bot 概念。但说实话，现在我觉得我可能需要在 Cappy 上面再放一个 bot。基本上我可以直接去找那个 captain，它就是我 G-Stack 的大管家，像合并队列一样。我基本上一直有 10 到 15 个 thread 在同时跑。&lt;/p&gt;
-&lt;p&gt;然后其中之一是 Theo.gg 的，他发布了 T-Stack，然后是 P-Stack。显然外面有很多非常好的灵感，尤其是设计工具方面。所以能直接说「嘿，出去看看外面有什么，基于你对我的了解，把你觉得最能改进我工作流的东西拉进来」，这很好玩。&lt;/p&gt;
-&lt;p&gt;而 Cappy 特别有意思的是：因为我和 agent、和编码 agent 的所有交互都在 transcript 里，它在形成一种关于「我想要什么」的理解——我什么时候会介入，什么时候我会说「就做吧」。所以通过「记忆」这个想法，这里正在长出非常个人化的东西。你用得越多，它就越知道你想要什么。&lt;/p&gt;
-&lt;p&gt;谢谢你做了 P-Stack。我们俩在互联网上都被那些拒绝相信这一切真的有用的人强烈攻击。但有一个非常聪明的同路人真好。我没疯，这确实是正在发生的事。而且我真心相信，五年、十年，甚至两年之后，不这么做会变得不时髦、不可理喻，可是我们现在还非常早。&lt;/p&gt;
-&lt;h2&gt;工作正在公开地发生在 Slack 里&lt;/h2&gt;
-&lt;p&gt;你在共享屏幕的时候出现了一个有意思的变化：过去这六个月，大量的工作——工程工作和非工程工作，和 agent 一起做的工作——都发生在 Slack 里。我觉得这里有一个有趣的性质：因为它在明处，而过去 Lauren 和编码 agent 合作的方式完全是单人、私密的，公司其他人不会从这些疯狂的工作流里受益，而他们本该学会、拿去为自己所用。但现在它在 Slack 里发生了——我一次又一次看到：你在某个反馈 thread 里，有人说了一个好主意，你就起一个 agent，比如 @potato，Lauren 那套；第二天我看到那个 thread 里的另一个人做了一模一样的事。&lt;/p&gt;
-&lt;p&gt;我觉得我们不会只在工程里看到这个，市场、销售、人们和 AI 协作的方式都会这样。这些事越公开，公司里剩下的人就越能被最上面那 1% 的重度用户带起来——那些对工具极其敏感、极其工程化、完全知道怎么用这些工具的人。&lt;/p&gt;
-&lt;p&gt;（插播：YC 下一期正在招生。你心里有创业公司吗？去 ycombinator.com/apply 申请。永远不嫌早，填表的过程本身就会让你的想法升级。好，回到视频。）&lt;/p&gt;
-&lt;h2&gt;时间有多少花在 Grok Bot 应用里&lt;/h2&gt;
-&lt;p&gt;你的工时里，有多大比例是在 Grok Bot 应用里，多少在 Slack 或其他地方？&lt;/p&gt;
-&lt;p&gt;我现在做的很多工程工作，其实发生在 Slack 和 X 上。我和 bot 一起做的很多工作都在 Slack 里。不是所有 bot 都加进了 Slack——我还有几个更私人的，比如我有一个私人助理 bot 帮我挑午饭吃，我不需要把它加进 Slack，那有点私人；或者一个看邮箱的东西。那不是团队 bot。也许我们也可以搞一个共享的午饭 bot。&lt;/p&gt;
-&lt;p&gt;我觉得很好的一点是：加不加进 Slack，由你决定。我的工程 bot 倾向于在 Slack 里，因为对我来说，直接把 bot 加进 Slack thread 比我自己去复制粘贴链接顺手太多。所以把它们带到那个环境里更自然。&lt;/p&gt;
-&lt;p&gt;这其实很符合你「bot 即员工」的比喻：如果工作发生在 Slack，人类的员工就在 Slack，那 bot 员工也该在 Slack，这样它们才能和我们并肩工作。&lt;/p&gt;
-&lt;p&gt;完全同意，我们完全不怕这个。我们看到有人在 Slack 里用 Grok Bot，我们很喜欢。工作就发生在那里。同样地，将来它们应该参加会议，应该出现在你的 Google Docs 里。我们的目标不是重造所有 B2B SaaS——那方面别的公司做得很好。我们的目标是造出那个能访问这些工具、能在里面工作、能自然融入公司现有工作方式的东西。&lt;/p&gt;
-&lt;h2&gt;2027 年：agent UI 的终局&lt;/h2&gt;
-&lt;p&gt;我好奇一个问题：到 2027 年，最好的 AI 构建者应该怎么构建？&lt;/p&gt;
-&lt;p&gt;我对 2027 的希望，是我们把这个愿景实现得更多一些：Grok Bot 像一个同事，有自己的身份、自己的电话号码、自己的信用卡——基本上人类能做的事，几乎都能做，我希望 bot 都能做。我会很好奇看它怎么演化。&lt;/p&gt;
-&lt;p&gt;前几天我在自己的 X 上问过这个问题：agent UI 的终局形态是什么？我提的问题是：它是一个聊天界面，还是别的什么？&lt;/p&gt;
-&lt;p&gt;昨天我在时间线上看到一件挺有意思的事：Neuralink 团队的一条帖子，他们发布了一个叫 Telepathy 的新产品。如果我没记错，它的方向是将来 agent 能通过脑机接口读你的想法。我非常想知道，当你和 bot 沟通意图之间的那道屏障变得流畅得多——快到真正以思维的速度发生——未来会带来什么。就我个人来说，我很想看它怎么演化。&lt;/p&gt;
-&lt;p&gt;Roman 你呢？&lt;/p&gt;
-&lt;p&gt;我们常谈软件工厂，然后谈公司其他部分的工厂。我觉得值得问：这两者之间到底有什么不同？差别很多，我觉得接下来几年，产品侧和模型侧都会去弥合这个差距。&lt;/p&gt;
-&lt;p&gt;我觉得最大差别之一是代码：它要么编译通过，要么不通过；要么过 CI，要么不过。围绕代码怎么被写、被测试、被部署，有更多的基础设施；而知识工作、公司的其他部分，真的没有这些对应的东西。&lt;/p&gt;
-&lt;p&gt;第二是代码——我们知道 AI 模型多么受益于正确的上下文，而代码和软件有一个优势：上下文就活在代码库里。但公司的其他部分，很多重要信息困在人的脑子里，困在纸笔上，困在某个档案柜里，或者困在某个你忘了密码的东西后面。我们也在看到这件事的极限。&lt;/p&gt;
-&lt;p&gt;所以我很想看：一家 YC 创业公司，如果真正从第一性原理、从零开始，也许能把公司建成不只是软件工厂，而是整个公司的工厂——那对公司建设会带来什么变化？它会做出哪些两年前成立的公司不会做出的决策和取舍？这个我特别感兴趣。&lt;/p&gt;
-&lt;h2&gt;AI 原生公司与三种角色&lt;/h2&gt;
-&lt;p&gt;我好奇「AI 原生公司」这个概念。Jack Dorsey 发那条帖子之后，这件事被更多讨论：公司到底该是什么样。Block 需要成为「支付领域的 AGI」。好比你在建一个迷你 AGI，而你做的一切就是为了照料和喂养这个替人类执行某项职能的 AGI。&lt;/p&gt;
-&lt;p&gt;按 Jack Dorsey 的说法，一个组织里几乎所有的中层管理都会被去掉，归根到底只剩三种角色。所有人都变成 IC（个人贡献者），因为一切都由你来交付。每个人带着结果来——而不是市场团队或增长团队去找工程一起建东西，他们自己就能建。然后下一个角色是拥有结果的 DRI（直接负责人），几乎像是在编排所有这些 IC。然后还有一个新角色，我想它可能只是暂时的：player coach（球员兼教练），一个超级 AI-pilled、并且教会所有人的人。&lt;/p&gt;
-&lt;p&gt;听起来你差不多就是这个角色，Lauren。然后就是「教我怎么走」，然后你把整个组织升级，因为事情变成：这就是怎么调用 Potato Bot 或 Matcha Bot。&lt;/p&gt;
-&lt;p&gt;其中一个案例是客户成功团队在用 Grok Bot，用这些团队 bot。它不只是每个人各自用的单人工具，它真的是一个被建好、插进 Slack 的同事。在这个案例里，它接管了每一个客户请求。我想他们每分钟收到几百条客户消息，人根本处理不过来，它来做分诊，分给正确的人。而对很多工单，AI 大概可以端到端完成；其中很多，Grok Bot 确实做了，剩下的它升级给正确的 DRI。&lt;/p&gt;
-&lt;p&gt;但你说的那个更普遍的点——公司如何为这个时刻重新装备自己——我觉得你说得很准。很多公司会把更多时间花在工程的「目标函数」上。在一个执行很便宜的世界里，你可以拉起 100 个编码 agent 或 100 个 Grok Bot 冲着一个问题跑，那么把问题定义好就变得非常重要。瓶颈大概不会是执行失败，而是意图表达失败，或者目标失败。&lt;/p&gt;
-&lt;h2&gt;稀缺的不是执行，而是定义&lt;/h2&gt;
-&lt;p&gt;这些怎么量化？桌面客户端的性能提升可以量化，但「市场工作的改进」是什么，可能就更难定义。很多公司要开始思考这些 KPI 是什么、怎么把 agent 指向那个方向、谁负责定义这些东西。&lt;/p&gt;
-&lt;p&gt;我们一直生活在一个执行带宽受限的世界里，而现在要转向执行充裕，公司思考的问题类型大概会很不一样。也许稀缺的资源会变成更高层的执行功能：做什么，以及为什么。&lt;/p&gt;
-&lt;p&gt;而这正是更多构建者会带上更多创始人特质的地方：真正知道、并且能把用户意图很好地翻译成 bot 需要做的事。我认为最好的 AI 构建者和一般的构建者之间，最大的差距就在于你能不能把那个意图翻译得极好。有很多技巧，Lauren 你做的那些就很有代表性，你那个视频非常令人印象深刻。&lt;/p&gt;
-&lt;h2&gt;最小的循环：让 agent 自己验证&lt;/h2&gt;
-&lt;p&gt;讲讲这个很重要：如果这么做，你就能起步。什么是一个 loop 的最小形式？&lt;/p&gt;
-&lt;p&gt;这是最小的循环。agent 已经能写代码了——也许写得不好，这个我先划掉。所以朴素地说，如果你在用 agent，你肯定能写代码、能跑代码。而今天，如果你没花很多时间在 agent 设置上，那么跑代码的人可能还是你。&lt;/p&gt;
-&lt;p&gt;所以这其实不算一个 loop，因为缺了这一块：agent 做不到这件事，而你在做。所以我发现的最小循环是：把注意力放在这一段——你怎么教会 agent 去经验性地跑代码、取 CPU trace、拿性能指标、像真实用户那样运行应用？&lt;/p&gt;
-&lt;p&gt;我认为它之所以构成一个循环，是因为 agent 现在有了检查自己工作的能力。所以它能发现自己写的代码里的问题，然后写出更好、更正确的代码，然后你可以一直循环，直到它产出你想要的结果。&lt;/p&gt;
-&lt;p&gt;我特意把「好」那部分拿掉了，因为我觉得：有这样一个循环，并不保证代码质量是好的，但它一定会是「正确」的——正确是指它做了你想让它做的事，但也许很慢、很耗资源。而这就是工程师登场的地方。软件工程师的新工作，就是搞清楚怎么让这件事发生：怎么让 agent 默认就写出好代码。这样循环就越来越聪明。&lt;/p&gt;
-&lt;p&gt;当你对这部分满意了，我觉得那时你就可以开始想 loop 的其他部分，比如外环：当这一段真的很好了，你就可以做一些事，举个简单的例子——你有一个指标告警或监控，低于某个阈值。现在一个 agent，比如一个 Grok Bot、一个 Cursor 自动化，可以被这个告警触发。然后它用你为基本循环提供的同一套工具和技能，在自己的机器上复现问题，跑代码，找到代码的问题，写出好代码。于是你就有了一个自我维持的循环。这就把我的时间从盯着每一个 agent 里释放出来，转而用来编排多个 agent。&lt;/p&gt;
-&lt;p&gt;我现在甚至又上了一层：像 Kirsten 说的，我们有个叫 Projects 的新功能，让你有一个项目协调 agent，去编排和管理子 agent。所以项目本身我现在都不管了，我让我的 bot 去管。&lt;/p&gt;
-&lt;h2&gt;评审该做多少：倒金字塔&lt;/h2&gt;
-&lt;p&gt;既然这里有世界上最懂软件工厂的人，我想问些很具体的问题，可以吗？我现在就在 GStack 上为这件事头疼：我有一堆 agent 卡在代码评审这一步。我有一个 /ship 技能，试图把每一行改动都过一遍，找出 bug。它现在非常彻底，但一用就是几千万 token。而且它确实能找出 bug。&lt;/p&gt;
-&lt;p&gt;所以我就在纠结——这和计划阶段是一对儿：我还在用计划模式，我有一堆计划技能。你现在还用计划模式吗？&lt;/p&gt;
-&lt;p&gt;不用。不用计划模式。&lt;/p&gt;
-&lt;p&gt;那 P-Stack 一定有个评审步骤。你的哲学是什么：多少评审算够，多少算多？&lt;/p&gt;
-&lt;p&gt;我现在正好在跟我 Cappy 的一个 captain 争论：我想把评审从 5,000 万 token 降到 1,000 万，但它有一堆留出评测集显示，有三种 bug 是我希望在这个评审步骤里能找出来的。它说 1,000 万做不到，我需要 3,000 万。我从 5,000 万降到了 3,000 万。我们能上 3,000 万吗？我说不行不行不行，你要 1,000 万。&lt;/p&gt;
-&lt;p&gt;你怎么看？现在的最先进水平是什么？&lt;/p&gt;
-&lt;p&gt;这是个好问题。对我来说，在 P-Stack 里，我其实试着把一些评审技能的分量调低了。P-Stack 里有一堆技能，比如有一个叫 interrogate，它会起不同模型的 agent——跨不同模型家族。哦对，跨模型效果很好。可以做对抗式评审。那在几个月前很热。我其实有点从中退出来了，因为我发现那样做——它仍然有价值——但你有过拟合的风险：agent 没有能力、或者没有足够的判断力去分辨什么是好反馈、什么不是。它可能并不完全了解你的目标、你的意图、你更大的产品愿景，它不理解你希望产品怎么演化。所以你可能会到一个状态：非常抽象地，就像有 agent 之前，一堆工程师在讨论做这件事最完美、最理想的乌托邦方式。但实际上那不重要，因为两个月后我们打算把这个东西废弃，重新做一个全新的愿景。我觉得这里有个类似的类比。&lt;/p&gt;
-&lt;p&gt;所以一些评审是好的，但我更倾向于——我屏幕上是这个倒金字塔——像我说的，尽量少花 token。从工程角度，我喜欢把代码库看成一种记忆形式。所以如果你重构成你的架构、你的 API 设计，或者你有静态分析、lint 规则、编译器，所有这些，各种编程语言，它们的存在都是为了帮助——过去是帮助人类写出好代码。而毫不意外，它们也帮 agent。&lt;/p&gt;
-&lt;p&gt;所以当你能把一些你正在跟 captain 争论的东西重新编码进代码库，那你就少了一个要操心的问题。&lt;/p&gt;
-&lt;p&gt;你刚给了我一个功能想法：因为 GStack 有 office hours 和 CEO review，你在那里谈产品，那些其实就是需求，会以 markdown 存进项目。那我可以让评审技能……它现在大概已经做了一点，但我可以说：不，真的用那个来判断我们该评审什么、什么算真正要修的 bug。因为有些一般的正确性 bug 就是无所谓，可能只发生 0.1% 的时间，或者永远不会发生。&lt;/p&gt;
-&lt;p&gt;所以这个三角形告诉我们：代码库很大，而你的时间很少。&lt;/p&gt;
-&lt;p&gt;对，我是故意这么画的。当然它不是一张很科学的图。但我画的时候想的是：这是你作为工程师该把时间花在哪。对我来说，我大部分投入都在代码库和静态分析上。我还会叠加规则和技能、P-Stack 的更新和 AGENTS.md。我们偶尔还是会做一点人工评审。如果你在做更关键的部分，比如基础设施、数据库、部署这些更敏感的东西，你可能还是想留在环里。&lt;/p&gt;
-&lt;p&gt;但我认为你日常产品开发或软件维护里的一大类工作，在这里投入实际上会帮你省下大量 token。比如 Grok Bot 桌面应用是 Electron 应用。我们从做 Cursor 学到的一课是：Electron 的渲染线程对长任务非常敏感。如果你的任务超过 16 毫秒、或者 8 毫秒，性能就会很卡——如果你想达到 60 FPS 的顺滑。我们在重构和构建 Grok Bot 时就直接建了这个：我们决定不想再想这个问题，不想在代码评审里去抓它。我们把它做成一条 lint 规则、写了一个依赖图检查器。现在它由代码库强制、由 CI 强制。所以这些 token 我不用再花了。&lt;/p&gt;
-&lt;p&gt;所以它是被静态分析强制执行的？真的能知道某件事跑多久吗？&lt;/p&gt;
-&lt;p&gt;哦不是。更像是：Grok Bot 应用里，有跑在主线程的代码，也有渲染线程。所以我们明确禁止这两者之间互相 import。不是主线程的代码一定很长，而是经常有一些不该阻塞渲染的更重的任务。「永远不要在渲染线程上做长活儿，兄弟。」你想让渲染尽可能轻。所以这就是我们不再想的事。而我认为这个应用的性能一直保持得非常一致、非常好——对大多数由 AI 写出来的应用来说，这其实挺意外的：它们一开始很快，然后随着时间积累大量 slop 和性能问题。但有了正确的技能和规则、正确的设置，我认为你其实可以既有质量又有数量。你可以两者兼得。&lt;/p&gt;
-&lt;p&gt;这个时刻很酷的一点是：以前有个取舍叫「三选二」——快、便宜、高质量只能选两个。现在你基本可以三样都要。我们现在可以用 AI 做出这辈子最好的作品，这太酷了。&lt;/p&gt;
-&lt;p&gt;我完全同意。快、便宜、好，肯定更可能了。但它不是天然就容易达到。从我的经验看，我有幸在一个实验室工作，它给了我无限 token，所以某种程度上我把自己看作探索者：试着搞清楚六个月到一年之后软件工程长什么样。这个过程对我非常有启发，让我知道怎么让这套工作流真正保持高效。因为 token 成本是很多团队和个人都在想的问题。当你采用我在这里展示的倒金字塔，我认为你其实可以到达一个很好的混合点：日常的工程任务、高质量的工程工作，不必花掉一大笔钱，它可以相当经济、相当高效。&lt;/p&gt;
-&lt;p&gt;更不用说前沿模型越来越聪明。智能的单位成本在往下走。你拿去年一个模型和今年一个模型比，输入输出 token 根本不是一回事：今天一个前沿 token 比去年一个 token 能干的多得多。就算你用更小的模型，那个模型也远比一年前的大模型强。所以从这个角度，我们正在走向一个真正的充裕期，软件如此，也许其他领域也一样。&lt;/p&gt;
-&lt;p&gt;我们在 Grok Bot 的核心团队就看到了这一点：Lauren 一个月推 4,000 个 PR。我想我们会看到更多工程师这么做。而我们开始看到的瓶颈，已经不太是时间和工程资源投入在开发这些想法和功能上，而更多是我们作为团队之间的对齐：我们希望产品路线图是什么？我们的愿景是什么？好是什么样？伟大是什么样？&lt;/p&gt;
-&lt;p&gt;我们经常处在这样的讨论里：我和 Lauren 在谈 Grok Bot 未来的一个改动，有人提了一个建议，然后房间里另一个人说「哦，那个我有 PR，如果你感兴趣。我周末就在做这个」。这种事一直在发生。所以东西是被建出来了，但我们不想全部合并，因为那会变成一个弗兰肯斯坦式的产品，塞满各种随机的支线项目。我们确实需要一个一致的产品愿景和哲学。所以我们现在把更多时间转移到这些问题上，因为每个人每天、每周都在做几千个微决策，这在过去不是这样的。&lt;/p&gt;
-&lt;h2&gt;品味：说「不」的能力&lt;/h2&gt;
-&lt;p&gt;这其实跟现在时髦的说法有关：真正重要的是品味，也就是对一堆东西说「不」、有辨别力。这对你们具体是什么样？你们怎么决定 yes 还是 no？&lt;/p&gt;
-&lt;p&gt;对某一类事情是这样的——Lauren 搭了一个东西，是我最喜欢的部分之一，叫 Sandy：它每天吸收几千条客户反馈。我们从产品里收，从支持渠道收，从 X 收。很多时候只是小 bug。所以很多情况下，Lauren 的工厂就直接修了：复现、修、合并，没人想它，凌晨三点自动发布出去。&lt;/p&gt;
-&lt;p&gt;我希望所有软件都这么做。我希望 Apple——在 Apple 工作的人，你们能做这个吗？因为我对日历团队特别有意见。&lt;/p&gt;
-&lt;p&gt;Grok Bot 里有很多东西应该以这种方式自愈。这件事终于能跑通，挺酷的。&lt;/p&gt;
-&lt;p&gt;但还有另一类问题，完全不该那样运作。如果你在改变用户每天体验的核心像素，那对用户来说非常挫败：你醒来刷新 Grok Bot，整个按钮挪了位置，第二天又挪了一次。所以我们对抗这件事的方式，是大量内部 dogfooding，并且让一个改动停留得比舒服的时间更久才发。默认规则是：如果一个东西没拿到内部的产品市场匹配，我们就不发；即使只是拿到了混合的内部产品市场匹配，我们也不发。所以作为团队，我们努力保持高标准。&lt;/p&gt;
-&lt;p&gt;这其实是我在 Grok Bot 团队最喜欢的一点之一：尽管我们的速度很快，我们对用户体验仍然有很多用心和在意。即使你能跑得很快，也不意味着你应该把能想到的每个功能都发出去。而这就是人类判断和品味进来的地方。我个人不认为它会过时。只要我们在为人类做软件，人类就该思考这些，那会是一个被有意设计过的体验，因为我们最懂彼此。&lt;/p&gt;
-&lt;p&gt;如果你是在为 agent 做软件，那是另一回事，你大概可以尽可能快。但对人类，你确实想对你做的东西投入有意的在意和思考。&lt;/p&gt;
-&lt;p&gt;所以就算对我自己的工厂，我也不把它们朝向功能开发。我更多把它们朝向软件维护那一侧，因为我很在意性能，很在意修用户遇到的 bug、以及他们关于体验的抱怨。我觉得这其实是 agent 一个特别好的用途，因为那过去是某个人的全职工作。现在我把它交给了很多 agent，这就把我和其他工程师释放出来，去更密集地思考产品体验。&lt;/p&gt;
-&lt;h2&gt;Lauren 的经历：从会计到 React Compiler&lt;/h2&gt;
-&lt;p&gt;Lauren，你这段经历里有一点很鼓舞人，我不知道有多少人知道：你在新加坡长大，读的是一个非技术学位，在澳洲 Monash 读的会计与金融本科。然后不知怎么，你成了现在最好的 AI 工程师之一。这是怎么发生的？有时候人们觉得进技术圈很难，但你做到了。而且你还在做 React Compiler，那是最难的东西之一。&lt;/p&gt;
-&lt;p&gt;我算是幸运、也算有特权地进了技术行业。那是一个人们对「自学开发者」这个想法开放得多的时期。长话短说：大学我学的是金融。我最喜欢的一门课其实是财务建模。我们学怎么用 Excel 和 Visual Basic、VBA，做出很酷的财务估值之类的东西。在那门课的过程中，我意识到我搭表格和宏的时候比做金融那部分更开心。金融那部分也有意思，但技术那部分——逻辑地思考——对我来说真的很有意思，而这是我从没想过自己适合的事。&lt;/p&gt;
-&lt;p&gt;所以大学毕业后，我和一个朋友、一个同学一起创了业。它没走很远，但我们从那个过程里学到很多。我也深深卷入了澳洲的创业社区，我的第一份工作就是这么来的。&lt;/p&gt;
-&lt;p&gt;而我认为我成功的秘密，其实是 X。我那时还在学怎么写代码，我写博客，只是分享我学到的东西。我很幸运，我用来做应用的那个 JavaScript 框架 Ember 的社区里有人——Tom Dale 和 Leah Silber——联系我，说：你有兴趣来俄勒冈波特兰即将举办的大会上做个演讲吗？&lt;/p&gt;
-&lt;p&gt;我特别震惊，因为我这辈子连一场大会都没去过。而现在有人请我在一个几百人的大会上演讲。公开演讲一直是我最害怕的事，但他们不知怎么说服了我。&lt;/p&gt;
-&lt;p&gt;我从中学到了「把自己的想法讲清楚、并带着别人一起走这段旅程」的能力。这种讲故事和沟通的能力一直留在我身上，即使我一直深度参与工程工作。我过去也遇到过很多很好的导师。所以这些话说到底就是：做很酷的东西，讲这些很酷的东西，然后一直在这个循环里做下去，也许星星就会对齐，有人在 X 上注意到你说的话、转发了你，给你一个你以前没有的机会。也许你把你的想法做出来，有了一个创业点子，然后去申请 YC。转眼之间，一条推文就可能改变你的人生。&lt;/p&gt;
-&lt;p&gt;我觉得这是个很好的结尾。&lt;/p&gt;
-&lt;p&gt;Lauren、Roman，非常感谢你们来。太有意思了。谢谢你们做出这么棒的产品。很期待看你们接下来建什么。&lt;/p&gt;
-&lt;p&gt;谢谢你们请我们来，很好玩。&lt;/p&gt;</content>
-  </entry>
-  <entry>
-    <id>https://github.com/kejun/blogpost/blob/main/2026-11-14-all-code-is-slop-except-mine.md</id>
-    <title>[技术文章] 所有代码都是 slop，除了我的：如何用 agent 写代码？</title>
-    <link href="https://github.com/kejun/blogpost/blob/main/2026-11-14-all-code-is-slop-except-mine.md" rel="alternate" type="text/html" />
-    <published>2026-11-16T01:26:16Z</published>
-    <updated>2026-11-16T01:26:16Z</updated>
-    <category term="kejun/blogpost" label="技术文章" />
-    <summary type="text">所有代码都是 slop，除了我的：如何用 agent 写代码？ 原文：kaize（@0x_kaize），《All code is slop, except mine. How to Write Code With Agents?》，X 长文，2026-11-14 发布。 本文为全文翻译，未做删节。分节标题、加粗、列表、引用与配图均对应原文；文中 23 张配图为 Lauren Tan 演讲幻灯片截图，图注沿用原文（原文未提供描述性图注）。原文中「她在副项目里还用了同样的办法，任何名为 tick(.)hot.ts 的文件……」一段重复出现两次，译文按原位置同样保留两次。 Lauren Tan，X …</summary>
-    <content type="html">&lt;h1&gt;所有代码都是 slop，除了我的：如何用 agent 写代码？&lt;/h1&gt;
-&lt;blockquote&gt;
-&lt;p&gt;原文：kaize（&lt;a href="https://x.com/0x_kaize"&gt;@0x_kaize&lt;/a&gt;），《All code is slop, except mine. How to Write Code With Agents?》，X 长文，2026-11-14 发布。&lt;/p&gt;
-&lt;p&gt;本文为全文翻译，未做删节。分节标题、加粗、列表、引用与配图均对应原文；文中 23 张配图为 Lauren Tan 演讲幻灯片截图，图注沿用原文（原文未提供描述性图注）。原文中「她在副项目里还用了同样的办法，任何名为 tick(.)hot.ts 的文件……」一段重复出现两次，译文按原位置同样保留两次。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;&lt;img alt="封面图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/cover.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;Lauren Tan，X 上的 @poteto，向生产环境提交了 3,000 多个 pull request，而她整个团队在过去一个月里提交了大约 11,000 个。&lt;/p&gt;
-&lt;p&gt;不寻常的地方不是 PR 数量本身的增长，而是被拒绝的 PR 数量反而下降了。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;事情的经过是这样的：&lt;/strong&gt;几天前，在旧金山 AI Engineer Code Summit 的台上，她详细讲了她和团队究竟是怎么做到的，&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;并把这场演讲命名为《所有代码都是 slop，除了我的》。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;下面是这场分享的完整拆解，也是一份&lt;strong&gt;用 agent 正确写代码&lt;/strong&gt;的实操指南。&lt;/p&gt;
-&lt;p&gt;另外，我会把其中我认为最重要的几件事标上 [RULE]，请务必记住。&lt;/p&gt;
-&lt;p&gt;建议先收藏，因为你一定会回来翻：&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-01.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;每个人的代码都是 slop&lt;/h2&gt;
-&lt;p&gt;Lauren 用了一个几乎所有开发者都会心一笑的段子开场。&lt;/p&gt;
-&lt;p&gt;我们自己写代码时，叫它「手艺」；别人做一模一样的事，我们叫它「SLOP」（随手堆出来的烂代码）。&lt;/p&gt;
-&lt;p&gt;她的观点是：「slop」根本算不上一个定义。它只是我们用来指代「不是自己写的、也没完全看懂的代码」的一个词，但很多人给它附加了一个并不正确、而且各不相同的含义。&lt;/p&gt;
-&lt;p&gt;在 agent 出现之前很久，人类的代码库里就一直是满满的 slop 代码。所以真正的问题不是 AI 写的代码算不算「slop」。&lt;/p&gt;
-&lt;p&gt;真正的问题是：你有没有建起一套系统，把那堆代码变成你真正可以信任的东西。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-02.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;演讲背后的数字&lt;/h2&gt;
-&lt;p&gt;为了证明这不是纸上谈兵，Lauren 在屏幕上放出了自己的数据。三月，她发了 68 个 PR（pull request）。&lt;/p&gt;
-&lt;p&gt;七月：1,113 个 PR
-八月：2,401 个 PR
-十月：3,127 个 PR&lt;/p&gt;
-&lt;p&gt;合计：10,732 个 PR（从三月算起）。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;算一下就知道：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;3,000 PR/月 = 100 PR/天
-没有任何一个人能靠人力做到这个量&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;但最有意思的部分，是她怎么做到的：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;她并不是简单地开始加班、开更多 agent。她花了大约半年时间，在他们的工作方式之上建了一套系统，正是这套系统让她能以这么高的速度发 PR 而不牺牲质量。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-03.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;这就带出这场演讲的核心观点：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;在 agent 出现之前，只有极少数出色的工程师能产出这种规模的产品，他们被叫作「编程机器」。现在，任何人都可以成为那样的人。&lt;/p&gt;
-&lt;p&gt;如今的关键技能不是打字更快，而是把产品快速推向市场而不牺牲质量。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-04.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;归根到底是一个「信任」&lt;/h2&gt;
-&lt;p&gt;按 Lauren 的说法，这一切都归结到一条曲线。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;你越信任你的 agent，你就能同时跑越多：&lt;/strong&gt;&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;信任水平低，就跑一个 agent，盯着它。
-信任水平高，就跑几百、几千个 agent。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;但你只有信任它们、有把握到不需要读每一行代码的时候，才能跑起这么大的数量。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-05.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;问题是，大多数人卡在这条曲线的底部：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;agent 写出 SLOP 代码，人来看，找出错误，打回去，循环无限重复。&lt;/p&gt;
-&lt;p&gt;在这个循环里，人永远是那个「瓶颈」。&lt;/p&gt;
-&lt;p&gt;而主要目标，是换到一个不同的循环：agent 写出高质量的代码并自己检查，你只在真正需要你的判断时才介入。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-06.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;Poteto 金字塔&lt;/h2&gt;
-&lt;p&gt;那么，怎么从一层走到下一层？&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;Lauren 用一个倒金字塔来解释：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;1）最上面是代码库本身：设计良好的 API、干净的架构、以及定期重构。
-2）静态分析：lint 规则、类型、编译器、测试和 CI。
-3）验证：形式化验证，以及运行时的验证。
-4）文档：规则、最佳实践，以及 AGENTS.md 文件。
-5）人工评审。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;道理很简单：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;越靠上的那一层，越值得投入精力；越往下走，每修一次错就越贵。&lt;/p&gt;
-&lt;p&gt;大多数人做的恰好相反。他们不断把 AGENTS.md 写得更长，所有东西都靠人工检查——这是用最贵的方式，换来最低的确定性。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-07.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;代码就是记忆&lt;/h2&gt;
-&lt;p&gt;正是这个想法，会彻底改变你对整个项目的看法。&lt;/p&gt;
-&lt;p&gt;agent 从你的代码里学到的，比从你给它的一切其他东西里学到的都多。每一处绕路、每一个「先这么糊一下」、每一笔技术债，都会悄悄变成下一个 agent 抄走的模板。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;RULE 1：你的代码就是 agent 的记忆。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-08.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;Lauren 把代码库比作一座花园：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;代码不再以几个整齐的 pull request 的形式到来，而是像水流一样持续灌进来。&lt;/p&gt;
-&lt;p&gt;2024 年那会儿，她大概一天评审三个 PR；而现在这个数字正在接近三百。&lt;/p&gt;
-&lt;p&gt;在一座以这种速度生长的花园里，你今天放过的一株杂草，到下个月就会长得到处都是。所以保持代码库干净，比以往任何时候都更重要——这样 agent 才始终有好的范例可学。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;RULE 2：你还是应该隔一段时间亲自读一读代码。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-09.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;Dune：一个为 agent 而建的框架&lt;/h2&gt;
-&lt;p&gt;为了让上面这一切落地，团队做了 &lt;strong&gt;Dune&lt;/strong&gt;——Grok Bot 就跑在它上面，你可以把它理解成「给 Electron 应用用的 Next.js」。&lt;/p&gt;
-&lt;p&gt;这个框架本身没有任何魔法，它的特别之处在于内建的约束：&lt;/p&gt;
-&lt;p&gt;一个功能一个文件夹；严格限制什么能 import、能 import 到哪里；以及代码里完全没有注释。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-10.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;我们可以从这些约束里学到一课：微妙之处往往导致疏忽。&lt;/p&gt;
-&lt;p&gt;任何「要用对就得小心判断」的东西，早晚会被 agent 用错。&lt;/p&gt;
-&lt;p&gt;Lauren 最喜欢的例子是 React 里的 &lt;strong&gt;useEffect&lt;/strong&gt;。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;它很有用，但太容易被误用，以至于大家开玩笑说：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;「你得有博士学位才能把它用对，而开发者还是一直出错。」&lt;/p&gt;
-&lt;p&gt;于是团队干脆在产品代码里禁用了它，只留给 Dune 的内部机制使用。&lt;/p&gt;
-&lt;p&gt;一整类错误就此消失，代码评审里也没人需要再去专门找了。&lt;/p&gt;
-&lt;p&gt;他们没有去给开发者解释那些微妙之处，而是造了一个「那些微妙之处根本不存在」的 API。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-11.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;文件夹也是一样。在 Cursor 这个项目里，团队反复撞上同一个低效做法：&lt;/p&gt;
-&lt;p&gt;agent 把主 Electron 进程里的代码 import 进了渲染进程，导致长任务执行时间过长、界面卡顿。&lt;/p&gt;
-&lt;p&gt;在 Grok Bot 里，文件夹结构本身就在告诉 agent 它被允许做什么。渲染进程和主进程放在彼此完全无法互相 import 的文件夹里，连类型都不行；两者之间唯一的桥，是一个共享公共类型的文件夹。&lt;/p&gt;
-&lt;p&gt;Lauren 在副项目里也用了同样的办法：任何名为 tick(.)hot.ts 的文件，每一次 tick 都会执行，因此不允许分配内存。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-12.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;当 agent 开始找借口&lt;/h2&gt;
-&lt;p&gt;最让 Lauren 意外的，是 agent 使用 Markdown 的方式。它们把帮助文件、注释和笔记当成一个「解释自己为什么没按该有的方式做事」的地方。或者恰好相反：你给了它一条小小的指令，它把它当成一条永远不能再被打破的铁律。&lt;/p&gt;
-&lt;p&gt;Lauren 在副项目里也用了同样的办法：任何名为 tick(.)hot.ts 的文件，每一次 tick 都会执行，因此不允许分配内存。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-13.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;如果不做这件事，会变成什么样：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;9 月 9 日，一位开发者用一个临时加的 setTimeout 调用修掉了界面上的一处闪烁，并留下一条注释，说明「正确的修法需要更大的改动」。&lt;/p&gt;
-&lt;p&gt;10 月 3 日，同一个绕路写法被抄进了一个共享模块。&lt;/p&gt;
-&lt;p&gt;到 10 月 17 日，应用里已经有 183 个定时器。&lt;/p&gt;
-&lt;p&gt;以如此快的节奏被创建和销毁的定时器，会迫使系统频繁做垃圾回收，表现出来就是卡顿和掉帧。&lt;/p&gt;
-&lt;p&gt;一次 SLOP FIX，靠一条注释获得了合法性，在大约五个星期里蔓延到了整个应用。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;RULE 3：不要让 agent 在 Markdown 里写那些没人要求它写的东西。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-14.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;这正是 Grok Bot 团队把几乎全部注释都删掉的原因。&lt;/p&gt;
-&lt;p&gt;注释会过期，很少有人读，而开发者拿它来为糟糕的代码找理由。&lt;/p&gt;
-&lt;p&gt;最糟的是，注释规范根本没法强制执行。&lt;/p&gt;
-&lt;p&gt;7 月 31 日，代码库里有 65,824 条注释；今天还有 1,227 条。&lt;/p&gt;
-&lt;p&gt;如果你想做同样的事，Lauren 的 pstack 插件里有一个专门为此设计的 /no-comments 命令：&lt;a href="https://github.com/cursor/plugins/blob/main/pstack/skills/no-comments/SKILL.md"&gt;github&lt;/a&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;RULE 4：用 agent 写代码时，永远不写注释。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;这不适用于你自己亲手写的代码，也不适用于学习过程。另外，如果你在一个团队里工作，你很可能&lt;strong&gt;不得不&lt;/strong&gt;写注释，因为这已经是长期以来的标准做法。&lt;/p&gt;
-&lt;p&gt;但随着时间推移，我们大概会慢慢离开这个既定惯例，再也不写注释。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-15.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;一条改变一切的规则&lt;/h2&gt;
-&lt;p&gt;这场演讲里，最重要的那条收获，是下面这一条：&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;重要规则：每当你修一次 agent 的代码，都不要往规则文件里再加一行。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;把那次修复变成一条 lint 规则，或者重构代码，让这个错误从此不可能再发生。她团队里的自定义 lint 规则数量从七月的 7 条，增长到十一月的 167 条，而每一条都代表着一类「以后再也不需要人工去发现」的错误。&lt;/p&gt;
-&lt;p&gt;这样做得足够多，你会注意到需要检查的东西越来越少。到某个点你会发现，几乎没什么可检查的了——而那时，agent 就能开始自己提交它的大部分工作了。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-16.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;验证是最重要的一步&lt;/h2&gt;
-&lt;p&gt;第二个重要的经验，关于代码评审。&lt;/p&gt;
-&lt;p&gt;在 Grok Bot 团队，代码评审现在主要是分析辅助材料：视频、截图、示意图，以及形式化证明。&lt;/p&gt;
-&lt;p&gt;但它肯定不包括把每一行代码都从头读一遍这件事。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-17.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;为了说明这为什么重要，Lauren 引用了 Cindy Sridhar（@copyconstruct）相隔六个月的两条帖子。&lt;/p&gt;
-&lt;p&gt;五月时，Cindy 很沮丧，因为她的团队合并了几个 AI 生成的 PR，里面藏着不易察觉的错误，修它们花了好几天的人工评审。&lt;/p&gt;
-&lt;p&gt;她的结论是：如果把后续返工的时间都算上，「速度」其实并没有提升。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-18.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;到了十一月，她又回到同一个话题，指出自己已经不再面对这些问题。&lt;/p&gt;
-&lt;p&gt;只有一件事变了：她建立了一套像样的验证流程。&lt;/p&gt;
-&lt;p&gt;她现在每天大约 70% 的 token 花在验证补丁上，只有 20%–30% 用于写补丁。&lt;/p&gt;
-&lt;p&gt;Lauren 说，这和她自己的体验完全吻合。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-19.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;Cindy 所说的「验证」，是一整套覆盖所有阶段的方法：从单元测试、发布前的 fuzz 测试，到「金丝雀」部署和发布后的监控。&lt;/p&gt;
-&lt;p&gt;有意思的是，这里面没有一样是新东西。&lt;/p&gt;
-&lt;p&gt;清单上的每一项都是经典的软件开发方法，只不过以前要实施和维护它们，成本和人工都太高。&lt;/p&gt;
-&lt;p&gt;agent 让这些方法变得可负担，这正是 Lauren 认为我们正在进入测试的「黄金时代」的原因。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-20.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;让 agent 自己检查自己的工作&lt;/h2&gt;
-&lt;p&gt;在 Grok Bot 团队，测试从执行阶段就开始了：agent 必须能启动真实的应用，并验证自己工作的结果。&lt;/p&gt;
-&lt;p&gt;这件事之所以可行，靠的是两个组件：&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;1）Function Map（功能地图）&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;它描述有哪些功能、用户怎么访问它们、以及用什么确认每一个功能是正常的。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;2）命令行工具&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;它控制正在运行的应用：按名字点击按钮、截图、并保存为证据。&lt;/p&gt;
-&lt;p&gt;由于这些工具是可复用的，它们同时也省 token——agent 不用每次重新造一遍。&lt;/p&gt;
-&lt;p&gt;在 &lt;strong&gt;pstack&lt;/strong&gt; 里，有一个 &lt;strong&gt;/create-verification-skill&lt;/strong&gt; 命令来配置这套流程。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-21.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;此外，团队还在试验形式化验证：&lt;/strong&gt;&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;他们用 TLA+ 给状态机建模，比如通知在多台设备之间同步，并验证所有可能的状态都被处理了。&lt;/p&gt;
-&lt;p&gt;他们用 Lean 从代码生成证明，比如确保他们自己的虚拟化库不会引起闪烁或抖动。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;Lauren 很小心地避免把这个叫作「万灵药」，因为它只是又一层保障，但它确实已经帮他们抓到过真实的 bug。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;pstack&lt;/strong&gt; 里也包含 &lt;strong&gt;/create-formal-verification-skill&lt;/strong&gt; 命令。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-22.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;最后一步，是用 Bombadil 这个库基于属性来测试界面本身：它用随机输入数据对应用施加高压负载，找出潜在的失效。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;链接：&lt;/strong&gt;github.com/antithesishq/bombadil。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-14-all-code-is-slop-except-mine/fig-23.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;这一切加起来意味着什么&lt;/h2&gt;
-&lt;p&gt;那么，这些努力给 Grok Bot 团队带来了什么？&lt;/p&gt;
-&lt;p&gt;上个月，他们向生产环境推了大约 11,000 个 PR，现在大约每天发布一个新的稳定版本。&lt;/p&gt;
-&lt;p&gt;仅十月一个月，就有 227 个人提交了至少一个 PR。&lt;/p&gt;
-&lt;p&gt;只有约 0.5% 的 PR 被拒绝，而应用确实随着时间变快了：启动、文本输入、打开和切换会话，全都比项目刚上线时更快。&lt;/p&gt;
-&lt;p&gt;每次团队发布新版本，Grok Bot 都会自动跑一遍 Cursor 这个项目——它像真人一样使用应用、找 bug、给每个 bug 开一个修复、然后自己把修复提交上去。&lt;/p&gt;
-&lt;p&gt;这一切能成立，只是因为代码库现在足够好，以至于大多数 pull request 默认就是高质量的。&lt;/p&gt;
-&lt;h2&gt;这对你意味着什么&lt;/h2&gt;
-&lt;p&gt;&lt;strong&gt;记住这几条规则：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;RULE 1：你的代码就是 agent 的记忆。
-RULE 2：你还是应该隔一段时间亲自读一读代码。
-RULE 3：不要让 agent 在 Markdown 里写那些没人要求它写的东西。
-RULE 4：用 agent 写代码时，永远不写注释。&lt;/p&gt;
-&lt;p&gt;重要规则：每当你修一次 agent 的代码，都不要往规则文件里再加一行。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;Lauren 的最后总结：&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;如果你的 agent 循环产出的是「垃圾」，把它自动化并不能解决任何问题，只会产出更多「垃圾」，而且额外浪费资源。&lt;/p&gt;
-&lt;p&gt;在你开始搭自己的「软件工厂」之前，先把地基打牢：把每一次调整都变成一次检查，而不是一条规则；禁掉那些太容易被滥用的东西；让你的文件夹结构本身传递上下文；扔掉注释；让你的 agent 证明自己工作的有效性。&lt;/p&gt;
-&lt;p&gt;她花了六个月走到这一步，她保证你花的时间会少得多。&lt;/p&gt;
-&lt;p&gt;P.S. 我一直在写这类关于 AI 与 agent 的拆解。&lt;/p&gt;
-&lt;p&gt;想在下一条信息流里看到下一篇，就关注 @0x_kaize。&lt;/p&gt;</content>
-  </entry>
-  <entry>
-    <id>https://github.com/kejun/blogpost/blob/main/2026-11-16-dawn-of-the-super-agent.md</id>
-    <title>[技术文章] 超级 agent 的黎明</title>
-    <link href="https://github.com/kejun/blogpost/blob/main/2026-11-16-dawn-of-the-super-agent.md" rel="alternate" type="text/html" />
-    <published>2026-11-16T01:20:01Z</published>
-    <updated>2026-11-16T01:20:01Z</updated>
-    <category term="kejun/blogpost" label="技术文章" />
-    <summary type="text">超级 agent 的黎明 原文：Ashpreet Bedi（@ashpreetbedi），《Dawn of the Super Agent》，X 长文，2026-11-16 发布。 本文为全文翻译，未做删节。分节标题、加粗、列表与配图均对应原文；译注仅在必要处用括号补充。 「一个 agent 能通过协调其他编码 agent，来管理一款技术产品吗？」 几个月前，如果你问我 agent 能不能运营 Agno，我会说：不能。不可能。活动部件太多了。系统太复杂，我不喜欢它的写作风格，而且设计决策上必须有我们参与。 但大概在九月，我们注意到编码 agent 做决策时出现了一次台阶式的提升。它们跑偏的时候…</summary>
-    <content type="html">&lt;h1&gt;超级 agent 的黎明&lt;/h1&gt;
-&lt;blockquote&gt;
-&lt;p&gt;原文：Ashpreet Bedi（&lt;a href="https://x.com/ashpreetbedi"&gt;@ashpreetbedi&lt;/a&gt;），《Dawn of the Super Agent》，X 长文，2026-11-16 发布。&lt;/p&gt;
-&lt;p&gt;本文为全文翻译，未做删节。分节标题、加粗、列表与配图均对应原文；译注仅在必要处用括号补充。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;&lt;img alt="封面图：等距视角的分层结构，中间一层排布着各类编码 agent 的 logo 方块，最上方另有一层独立的层级" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-16-dawn-of-the-super-agent/cover.png"&gt;&lt;/p&gt;
-&lt;p&gt;「一个 agent 能通过协调其他编码 agent，来管理一款技术产品吗？」&lt;/p&gt;
-&lt;p&gt;几个月前，如果你问我 agent 能不能运营 Agno，我会说：不能。不可能。活动部件太多了。系统太复杂，我不喜欢它的写作风格，而且设计决策上必须有我们参与。&lt;/p&gt;
-&lt;p&gt;但大概在九月，我们注意到编码 agent 做决策时出现了一次台阶式的提升。它们跑偏的时候少了，做出的设计决策更好了，工作也更彻底。Astra 写文档甚至勉强能看。&lt;/p&gt;
-&lt;p&gt;我开始把更有野心的活儿交给它们。现在我用一个 super-session（超级会话）来协调一切。&lt;/p&gt;
-&lt;p&gt;我仍然是手动跑我的 agent：在它们之间传递上下文、检查评审、把事情推到终点。但那一个长时间运行的 super-session，是我的同伙。&lt;/p&gt;
-&lt;p&gt;现在的问题是：我能把这种协调交给一个超级 agent 吗？超级 agent 最终能替我运营 Agno 吗？我正处在这段旅程的起点，如果你的团队花在管理 agent 上的时间越来越多，那就一起看下去。&lt;/p&gt;
-&lt;h2&gt;什么是超级 agent？&lt;/h2&gt;
-&lt;p&gt;超级 agent 坐在你的编码 agent 之上，协调它们的工作。你给它一个结果，它自己想清楚要做什么、用哪些 agent、怎么把它做成。&lt;/p&gt;
-&lt;p&gt;今天这些都是我手动做的。一步一步来比较合理，所以下面是我认为「超级 agent v1」可以算成功的标准：&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;1. 拿到一个 PR，跑我的「评审—修复」循环。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;这是一个巨大的时间黑洞，超级 agent 可以接管。我大部分开发都用编码 agent 完成：Claude 或 codex 写规格，我来评审设计，它们实现并跑测试。PR 一开出来，我就让 claude 和 codex 做评审，把它们发现的问题带回最初那个 agent，让它修掉其中有效、相关的部分。不纠缠细枝末节。然后再评审一次，重复几轮。我想把整条编码 agent 的编排都交给超级 agent，最后拿回一个可以合并的 PR。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;2. 调查一个 issue，提出修复方案。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;截至今天，Agno 有 950 个未关闭的 issue。每当有新 issue 打开，我希望超级 agent 能拉起 codex，复现它、搞清楚发生了什么。如果是 bug，写一个会失败的测试，然后动手修。如果是提问，或者是一个已经修好的问题，就回答并关闭它。如果是值得考虑的新功能，就提出一个 Project（见第 5 条）。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;3. 让 cookbook 和测试保持最新。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;Agno 有很多活动部件，我们用 cookbook 和测试来测这个框架。框架变化时，超级 agent 可以让 cookbook 始终跟上。今天这些很多都是我手动协调的。我希望超级 agent 不用我开口就把它做掉。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;4. 让文档保持最新。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;代码变了，就搞清楚哪些文档要跟着改：更新代码示例、更新解释，并把需要我们介入的地方标出来。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;5. 构建新功能。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;我确信大部分大型功能仍会由人主导；但我也确信超级 agent 可以接手小的功能：加一个模型供应商、加一个 toolkit——这类遵循既有模式、影响半径（blast radius）不大的东西。超级 agent 可以为一个功能提出 Project，拆成 Tasks，派给合适的 agent，然后跟着它们走完实现、测试和评审。我的希望是到 2027 年中后期，它能自己承载实质性的功能开发，只在重大决策时才把我拉进来。&lt;/p&gt;
-&lt;p&gt;这是第一个里程碑，因为这份工作我熟悉：我自己在做，我知道自己有多少时间花在协调 agent 上。我想把这份协调交出去。&lt;/p&gt;
-&lt;h2&gt;超级 agent 长什么样&lt;/h2&gt;
-&lt;p&gt;超级 agent 协调编码 agent 来交付结果。其中很大一部分，是搞清楚工作的范围，并选择怎么完成它：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;
-&lt;p&gt;它可以运行一个编码 agent，并处理来回的交互。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;它可以为重复性的操作（比如我的「评审—修复」循环）创建工作流（workflow），并在需要时运行这些工作流。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;它可以为大的结果创建项目（project），把工作拆成更小的任务，并跟到底。&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;举例来说：修一个 issue，超级 agent 可能从 Claude Code 开始。要把一个 PR 弄到可评审的状态，超级 agent 会跑那条「评审—修复」工作流。对于更大的功能，超级 agent 会建一个带 Tasks 的 Project，并把它推进到完成。当一个 agent 做完，超级 agent 需要读懂回来的东西，判断是继续，还是把我拉进来。&lt;/p&gt;
-&lt;p&gt;很多零件我们已经有了，但我还没有把它们连成一种「可以把手上的活交出去、并且信任它能交付」的形态。我会持续分享什么有效、什么会断。&lt;/p&gt;
-&lt;p&gt;很快再聊，
-Ashpreet&lt;/p&gt;</content>
   </entry>
 </feed>
