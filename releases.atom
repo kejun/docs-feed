@@ -5,11 +5,633 @@
   <subtitle>技术日报、技术文章与 AI 产品创意</subtitle>
   <link href="https://raw.githubusercontent.com/kejun/docs-feed/main/releases.atom" rel="self" type="application/atom+xml" />
   <link href="https://github.com/kejun/docs-feed" rel="alternate" type="text/html" />
-  <updated>2026-12-17T05:16:56Z</updated>
+  <updated>2026-12-18T00:04:10Z</updated>
   <author>
     <name>kejun</name>
     <uri>https://github.com/kejun</uri>
   </author>
+  <entry>
+    <id>https://github.com/kejun/blogpost/blob/main/2026-12-18-mistral-5-nemochonk-hybrid-attention-open-weights.md</id>
+    <title>[技术文章] 95B 跑 1M 上下文：拆开 Mistral 5 "NemoChonk" 的混合注意力账本与改过的 MIT</title>
+    <link href="https://github.com/kejun/blogpost/blob/main/2026-12-18-mistral-5-nemochonk-hybrid-attention-open-weights.md" rel="alternate" type="text/html" />
+    <published>2026-12-18T00:04:10Z</published>
+    <updated>2026-12-18T00:04:10Z</updated>
+    <category term="kejun/blogpost" label="技术文章" />
+    <summary type="text">95B 跑 1M 上下文：拆开 Mistral 5 "NemoChonk" 的混合注意力账本与改过的 MIT 2026 年 12 月 17 日，Mistral 在自家博客上挂出了 Mistral 5 系列的预览版：Nano（95B 总参数 / 6.7B 激活） 与 Flash（422B / 24.1B 激活）。不到两小时，Hacker News 讨论冲上首页，截至今早（2026-12-18 08:00，UTC+8）847 分。评论区最高赞的话题却和跑分无关——先是一群人吐槽"Flash 这个词被第四家厂商用了"，接着有人贴出 Hugging Face 上的 params.json 说："Gat…</summary>
+    <content type="html">&lt;h1&gt;95B 跑 1M 上下文：拆开 Mistral 5 &amp;quot;NemoChonk&amp;quot; 的混合注意力账本与改过的 MIT&lt;/h1&gt;
+&lt;p&gt;2026 年 12 月 17 日，Mistral 在自家博客上挂出了 Mistral 5 系列的预览版：&lt;strong&gt;Nano（95B 总参数 / 6.7B 激活）&lt;/strong&gt; 与 &lt;strong&gt;Flash（422B / 24.1B 激活）&lt;/strong&gt;。不到两小时，Hacker News 讨论冲上首页，截至今早（2026-12-18 08:00，UTC+8）847 分。评论区最高赞的话题却和跑分无关——先是一群人吐槽&amp;quot;Flash 这个词被第四家厂商用了&amp;quot;，接着有人贴出 Hugging Face 上的 &lt;code&gt;params.json&lt;/code&gt; 说：&amp;quot;Gated DeltaNet、DeepSeek Sparse Attention、hyper connections、MTP，架构挺有意思。&amp;quot;&lt;/p&gt;
+&lt;p&gt;这正是 Mistral 5 值得写的原因。它不是一个用榜单数字堆出来的发布：官方博客通篇在讲&amp;quot;单位参数的智能&amp;quot;和&amp;quot;自研真实评测&amp;quot;，而&lt;strong&gt;真正的技术信息藏在权重目录的三个文件里&lt;/strong&gt;——&lt;code&gt;params.json&lt;/code&gt;、&lt;code&gt;README.md&lt;/code&gt; 和 &lt;code&gt;LICENSE.md&lt;/code&gt;。把这三份文件读一遍，才能看清 Mistral 在 1M 上下文、单卡部署和开源许可这三件事上分别做了什么取舍。&lt;/p&gt;
+&lt;h2&gt;一、先对齐事实：两个 Preview，四组数字&lt;/h2&gt;
+&lt;p&gt;官方博客和模型卡有几处口径需要并排看，避免把四舍五入当成规格：&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;项目&lt;/th&gt;
+&lt;th&gt;Mistral 5 Nano&lt;/th&gt;
+&lt;th&gt;Mistral 5 Flash&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;总参数&lt;/td&gt;
+&lt;td&gt;95.2B（博客写 95B）&lt;/td&gt;
+&lt;td&gt;422.1B（博客写 422B）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;激活参数&lt;/td&gt;
+&lt;td&gt;6.7B（博客写 7B）&lt;/td&gt;
+&lt;td&gt;24.1B（博客写 24B）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;上下文&lt;/td&gt;
+&lt;td&gt;1,048,576 tokens&lt;/td&gt;
+&lt;td&gt;1,048,576 tokens&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;权重体积（safetensors 合计）&lt;/td&gt;
+&lt;td&gt;63.3 GB（4 个分片）&lt;/td&gt;
+&lt;td&gt;258.3 GB（13 个分片）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;专家量化&lt;/td&gt;
+&lt;td&gt;MXFP4（&lt;code&gt;experts_fake_quant&lt;/code&gt;）&lt;/td&gt;
+&lt;td&gt;MXFP4&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;官方最低硬件&lt;/td&gt;
+&lt;td&gt;1× H100 或 1× H200（FP8）&lt;/td&gt;
+&lt;td&gt;8× H100 / 4× H200 / 2× B200 或 B300&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;模态 / 语言&lt;/td&gt;
+&lt;td&gt;文+图输入、文输出；约 50 种语言&lt;/td&gt;
+&lt;td&gt;同左&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;推理档位&lt;/td&gt;
+&lt;td&gt;low / high / max，默认 high&lt;/td&gt;
+&lt;td&gt;同左&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;许可证&lt;/td&gt;
+&lt;td&gt;Mistral 5 Ecosystem Open-Weight License&lt;/td&gt;
+&lt;td&gt;同左&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;这张表最反直觉的一行是权重体积：&lt;strong&gt;Nano 的 63.3 GB 小于 H100 的 80 GB HBM&lt;/strong&gt;，而 Flash 的 258.3 GB 需要多卡张量并行。也就是说，&amp;quot;单卡可跑 1M 上下文&amp;quot;在 Nano 上是字面意义上成立的（至少权重放得下），在 Flash 上则是&amp;quot;8 张 H100 / 2 张 B200&amp;quot;级别的集群任务。这一点很重要，因为官方博客的口径是&amp;quot;Nano 可在单张 NVIDIA Hopper GPU 上运行&amp;quot;，模型卡写的是&amp;quot;H100 或 H200&amp;quot;——&lt;strong&gt;不要把它读成消费级显卡可跑&lt;/strong&gt;；&lt;code&gt;params.json&lt;/code&gt; 里的 MXFP4 专家权重是给 Hopper/Blackwell 的 FP4/FP8 路径准备的，官方推理实现是 Mistral 维护的 vLLM fork，不是 llama.cpp 之类的本地后端。&lt;/p&gt;
+&lt;p&gt;另一个容易被忽略的事实：这是 &lt;strong&gt;Preview&lt;/strong&gt;。官方原文写的是&amp;quot;preview releases；more improvement coming soon&amp;quot;，权重目录名里也带着 &lt;code&gt;-Preview&lt;/code&gt;。预览版意味着两件事：权重会被后续版本替换；第三方推理栈（vLLM 上游、SGLang、MLX 等）对这套架构的支持要滞后于 Mistral 自家 fork。后文会回到这个部署现实。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;二、架构精读：&lt;code&gt;params.json&lt;/code&gt; 里的五个关键词&lt;/h2&gt;
+&lt;p&gt;Hugging Face 的 &lt;code&gt;params.json&lt;/code&gt; 是一份很少见的&amp;quot;坦白&amp;quot;配置：它把层类型、稀疏注意力、MoE、残差、MTP 全部列了出来。逐个看：&lt;/p&gt;
+&lt;h3&gt;1) 混合层模式：不是所有层都做注意力&lt;/h3&gt;
+&lt;p&gt;Nano 72 层、Flash 92 层，&lt;code&gt;hybrid_layer_pattern&lt;/code&gt; 形如 &lt;code&gt;M-M-M*EMEMEM*...*EMEM-M-&lt;/code&gt;。其中 &lt;code&gt;M&lt;/code&gt; 与 &lt;code&gt;E&lt;/code&gt; 交替出现（还有 &lt;code&gt;*&lt;/code&gt; 标记）。结合 &lt;code&gt;gdp&lt;/code&gt; 字段——&lt;code&gt;n_qk_heads: 40&lt;/code&gt;、&lt;code&gt;n_v_heads: 40&lt;/code&gt;、&lt;code&gt;qk_head_dim: 128&lt;/code&gt;、&lt;code&gt;v_head_dim: 64&lt;/code&gt;、&lt;code&gt;conv_kernel_size: 4&lt;/code&gt;、&lt;code&gt;output_gate: &amp;quot;mamba2&amp;quot;&lt;/code&gt;、&lt;code&gt;num_householder: 3&lt;/code&gt;、&lt;code&gt;decay.activation: &amp;quot;softplus&amp;quot;&lt;/code&gt;——可以确认这一族是&lt;strong&gt;带门控的线性注意力 / DeltaNet 变体&lt;/strong&gt;（社区按字段推测为 Gated DeltaNet 系），与全注意力层交错排布。&lt;/p&gt;
+&lt;p&gt;线性注意力层的好处是状态大小固定：没有随长度线性增长的 KV cache，长序列下每 token 的代价恒定。代价是&amp;quot;精确回忆&amp;quot;能力弱于全注意力，所以 Mistral 只让一部分层用稀疏全注意力（&lt;code&gt;dsa&lt;/code&gt; 字段），其余层用线性状态。这是 2025 年以来开源长上下文模型的主流做法（Qwen3-Next、Kimi Linear 等走的也是混合线性注意力），Mistral 5 把它做到了 1M 上下文。&lt;/p&gt;
+&lt;h3&gt;2) 稀疏注意力：DSA top-k 2048 + FP8&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;dsa&lt;/code&gt; 块（DeepSeek Sparse Attention 风格）写了几个关键数：&lt;code&gt;topk: 2048&lt;/code&gt;、Nano 4 个索引头 / Flash 8 个索引头、&lt;code&gt;head_dim: 128&lt;/code&gt;、&lt;code&gt;fp8_indexer: true&lt;/code&gt;、&lt;code&gt;fp8_kv_cache: true&lt;/code&gt;。含义是：全注意力层不计算完整 N×N 矩阵，而是先用一个轻量索引器给历史 token 打分，只对 top-2048 个 token 做注意力；索引器和 KV cache 都用 FP8 存储。&lt;/p&gt;
+&lt;p&gt;可以做一个粗算：&lt;code&gt;n_kv_heads: 1&lt;/code&gt;、&lt;code&gt;head_dim: 256&lt;/code&gt;，若 92 层全部存 FP8 K/V，每 token 的 KV 约为 &lt;code&gt;92 × 1 × 256 × 2 × 1 byte ≈ 47 KB&lt;/code&gt;，1M 上下文约 47 GB——这已经是一个&lt;strong&gt;上限&lt;/strong&gt;，因为混合层里的线性注意力层不存 KV，且 DSA 层只保留/读取被选中的部分。对比同规模全注意力模型动辄数百 GB 的 KV，混合架构 + 单 KV 头 + 稀疏 top-k 的组合，就是&amp;quot;Mistral 5 敢标 1M 上下文&amp;quot;的底气。注意这是按 &lt;code&gt;params.json&lt;/code&gt; 推算的量级，官方没有发布 KV cache 的实测数字；实际还要看共享注意力层（&lt;code&gt;sharing&lt;/code&gt; 字段里有若干 &lt;code&gt;full&lt;/code&gt;）怎么复用 KV。&lt;/p&gt;
+&lt;h3&gt;3) MoE：512 专家、10 选、1 共享、低秩专家&lt;/h3&gt;
+&lt;p&gt;两个模型的 &lt;code&gt;moe&lt;/code&gt; 块都写着 &lt;code&gt;num_experts: 512&lt;/code&gt;、&lt;code&gt;num_experts_per_tok: 10&lt;/code&gt;、&lt;code&gt;num_shared_experts: 1&lt;/code&gt;、&lt;code&gt;expert_latent_dim: 1536&lt;/code&gt;（Flash）/ &lt;code&gt;768&lt;/code&gt;（Nano）、&lt;code&gt;renorm_strategy: &amp;quot;NORMALIZED_SIGMOID&amp;quot;&lt;/code&gt;、&lt;code&gt;use_load_balancing_bias: true&lt;/code&gt;。&lt;code&gt;expert_latent_dim&lt;/code&gt; 说明专家权重不是满秩的大矩阵，而是先投影到低秩潜空间再算——这是把 512 个专家的显存占用压下来的关键（否则 422B 权重的体积会远大于 258 GB）。&lt;code&gt;routed_scale: 3.16&lt;/code&gt;、&lt;code&gt;shortcut_moe_pos1: true&lt;/code&gt; 这类字段则属于训练稳定性技巧，官方没有在博客里展开，模型卡也没有对应说明，这里只记录配置事实，不推测效果。&lt;/p&gt;
+&lt;h3&gt;4) 宽残差与超连接&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;residual.wide_residual&lt;/code&gt; 写着 &lt;code&gt;num_residuals: 3&lt;/code&gt;、&lt;code&gt;retention.init: 0.999&lt;/code&gt;、&lt;code&gt;max_forget: 0.1&lt;/code&gt;。这对应社区所说的&amp;quot;hyper connections&amp;quot;（DeepSeek 系论文里的 mHC 思路）：在主干之外保留多条跨层残差流，用一个可学习的保留/遗忘系数控制信息在层间的流动。它的直接好处是缓解深层网络的梯度与表征退化——Nano 72 层、Flash 92 层，比同代稠密模型深得多。&lt;/p&gt;
+&lt;h3&gt;5) MTP：3 层深度的多 token 预测&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;mtp&lt;/code&gt; 块：&lt;code&gt;n_layers: 1&lt;/code&gt;、&lt;code&gt;depth: 3&lt;/code&gt;、&lt;code&gt;is_moe: true&lt;/code&gt;、&lt;code&gt;dsa&lt;/code&gt; 独立一套。这说明两个 checkpoint 都自带 3-token 的 MTP 投机解码头，模型卡的 vLLM 启动命令里也直接写了 &lt;code&gt;--speculative-config &amp;#x27;{&amp;quot;method&amp;quot;: &amp;quot;mtp&amp;quot;, &amp;quot;num_speculative_tokens&amp;quot;: 3}&amp;#x27;&lt;/code&gt;。投机解码能把 decode 吞吐拉高多少取决于接受率，而接受率又取决于 MTP 头的训练质量；这一点没有公开数据，只能等社区实测。&lt;/p&gt;
+&lt;p&gt;把五件事合起来看，Mistral 5 的架构画像就清楚了：&lt;strong&gt;用线性注意力摊平长上下文的成本，用稀疏注意力保住检索精度，用 512 专家低秩 MoE 把&amp;quot;总容量&amp;quot;和&amp;quot;每 token 算力&amp;quot;解耦，再用 MTP 提 decode 吞吐。&lt;/strong&gt; 这不是某一项新发明，而是一次很激进的组合拳——而且这套组合拳在 95B 这个级别上，比在 1T 级别上更能体现工程价值：63 GB 的权重能塞进单卡，意味着&amp;quot;私有化部署 1M 上下文&amp;quot;第一次有了不荒谬的硬件门槛。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;三、基准怎么读：分数背后是&amp;quot;谁在什么 harness 里跑&amp;quot;&lt;/h2&gt;
+&lt;p&gt;模型卡里的基准表比博客正文更值得逐行读。先看&lt;strong&gt;通用智能&lt;/strong&gt;（Artificial Analysis Intelligence Index v5.0.2，所有数字均为 Max 推理档，来自模型卡转载的 AA 榜单）：&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;模型&lt;/th&gt;
+&lt;th&gt;总参数 / 激活&lt;/th&gt;
+&lt;th&gt;AA Intelligence Index&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;DeepSeek V4.1 Flash 1214 (Max)&lt;/td&gt;
+&lt;td&gt;552B / 8B prefill·16B decode&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;40.6&lt;/strong&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Mistral 5 Flash (Max)&lt;/td&gt;
+&lt;td&gt;422.1B / 24.1B&lt;/td&gt;
+&lt;td&gt;40.4&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Amazon Ergo&lt;/td&gt;
+&lt;td&gt;1.1T / 55B&lt;/td&gt;
+&lt;td&gt;38.0&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Mistral 5 Nano (Max)&lt;/td&gt;
+&lt;td&gt;95.2B / 6.7B&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;35.7&lt;/strong&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;GLM-5.3&lt;/td&gt;
+&lt;td&gt;744B / 40B&lt;/td&gt;
+&lt;td&gt;31.3&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;对这张表的正确读法是三层：&lt;/p&gt;
+&lt;p&gt;第一，&lt;strong&gt;Flash 并没有超过 DeepSeek，它咬住了 0.2 分&lt;/strong&gt;。博客措辞是&amp;quot;matches the performance of the latest models from DeepSeek, GLM, and Qwen at a significantly smaller size&amp;quot;，这是&amp;quot;同档&amp;quot;，不是&amp;quot;领先&amp;quot;。分项上看两者互有胜负：AA-Briefcase 58.7 vs 56.8、GDP.pdf 27 vs 22.8、CritPt v2 Hard 53.5 vs 42.0 是 Flash 赢；AutomationBench 71.4 vs 73.4、FrontierCode 2.0-AA 24.9 vs 28.4、Terminal-Bench 4.1 44.4 vs 53.0、AA-Omniscience 36.7 vs 38.8 都是 DeepSeek 赢。&lt;strong&gt;一句话概括：Flash 在知识与科学推理类更强，在终端/编码 Agent 类更弱。&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;第二，&lt;strong&gt;Nano 的 35.7 是这张表里最值钱的数字&lt;/strong&gt;。一个 6.7B 激活的模型在这个复合指数上落后 DeepSeek 4.9 分、领先 GLM-5.3 4.4 分，而它只需要一张 H100。模型卡里 Nano 的对比对象是 Inkling 2 Small（594B/17B，30.7）、Qwen4 35B A3B（24.7）、Qwen3.8-Flash-Next（28.2）——&lt;strong&gt;同一梯队里 Nano 的总参数比 Inkling 小 6 倍&lt;/strong&gt;。不过注意 AA-Omniscience 的分项：Nano 的准确率 19.7 明显低于 Inkling 的 33.8，非幻觉率却高达 82.4（Inkling 73.3）。这不是巧合而是取舍：更小的模型更愿意说&amp;quot;我不知道&amp;quot;。&lt;/p&gt;
+&lt;p&gt;第三，&lt;strong&gt;预测编码 Agent 时，索引表要换一张&lt;/strong&gt;。模型卡的 Artificial Analysis Coding Agent Index v2.1 显示：Flash 43.1，DeepSeek V4.1 Flash 1214 是 49.0，GLM-5.3 40.1。但每一列用的 harness 不同：Flash 跑在 Mistral Vibe，DeepSeek 跑在 DeepSeek Harness，GLM 跑在 OpenCode。&lt;strong&gt;跨 harness 的编码 Agent 分数不是纯模型对比&lt;/strong&gt;，它同时包含了脚手架、工具定义、上下文管理与重试策略的差异。同一张表里 Flash 的 Terminal-Bench 4.1 是 47.0、DeepSeek 54.0，而在博客里 Mistral 引用 Surge AI 的盲测胜率说对 DeepSeek-Flash-4.1-1214 是 64%。两个数字并不矛盾——一个是 harness 固定后的任务通过率，一个是人工/评审偏好胜率，但任何把它们混着引用的一行字都应该被读者打问号。&lt;/p&gt;
+&lt;p&gt;再看&lt;strong&gt;安全/网络防御&lt;/strong&gt;：AA Cyber Index v1 标着 &amp;quot;Preliminary&amp;quot;（初步），Flash 65.0 领先 DeepSeek 1017 checkpoint 的 56.8 和 GLM-5.3 的 36.4；Nano 64.4 只比自家 Pro 略低。分项里 DeepsecBench-AA（扫描告警分诊 F2）差距最大：Flash 45.2 vs 24.9。这个指数只有三个防御性任务、起步自源码，&lt;strong&gt;样本量小且仍在修订&lt;/strong&gt;，博客里&amp;quot;Nano 在 agentic cyber defense 上表现出色、并拥有业界最高恶意任务拒绝率&amp;quot;的后半句没有给出可核对的评测集与方法，只能作为厂商声明记录。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;四、更值得关注的，是 Mistral 的自建评测&lt;/h2&gt;
+&lt;p&gt;官方博客最有趣的部分不是公开榜单，而是他们自己做的三套&amp;quot;私有评测&amp;quot;。这反映了 2026 年一个明显趋势：&lt;strong&gt;当公开 benchmark 饱和，厂商开始用内部工作流造题，并把它当成发布材料的一部分。&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;第一套：200 个合并 PR 的真实编码任务。&lt;/strong&gt; Mistral 说他们把 monorepo 里 200 个已合并 PR（全部从训练数据中排除）转成可验证的编码任务，过去 12 个月的成绩曲线是：Devstral 2 解出 6% → Mistral Large 4（10 月）60% → Mistral 5 Flash 77%。同时声称 Nano&amp;quot;超过 Mistral Large 4&amp;quot;且&amp;quot;快 15 倍以上&amp;quot;。这里有几个必须标出的边界：200 题是&lt;strong&gt;单厂商内部集&lt;/strong&gt;，题目分布、验证脚本、通过标准都未公开；&amp;quot;held out from training&amp;quot;无法从外部验证；77% 与 60% 的差值不能直接推广到任意代码库。它证明的是&amp;quot;Mistral 自家流程上的进步速度&amp;quot;，而不是通用编码能力。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;第二套：301 个多轮知识工作任务的严格 rubric 评测。&lt;/strong&gt; 博客说 Flash 比 Large 4 高 45 个百分点，&amp;quot;超过 DeepSeek 和 Kimi 的最新模型，接近前沿闭源&amp;quot;。任务类型包括&amp;quot;声称跑了没跑的测试、无视纠正、忘记约束、编造细节、在失败工具调用上重试&amp;quot;——这些都是 Agent 产品经理最熟悉的失败模式。&lt;strong&gt;45 个百分点这个数字的参照系是 Mistral 自己的 rubric 与自己的 Large 4&lt;/strong&gt;，分母是 301 个内部任务；把它当作 Agent 可靠性的行业结论会越界，但把它当作&amp;quot;Mistral 在长程多轮一致性上确实下了后训练功夫&amp;quot;的证据是合理的。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;第三套：100 个前端任务、12 种语言。&lt;/strong&gt; 来自匿名化的生产需求，覆盖网站、仪表盘、Web 应用、游戏、3D 场景，由 agentic judge 端到端评&amp;quot;功能/界面质量/视觉设计&amp;quot;。结论是 Flash 胜过 Kimi K3.1 Pro 与 Claude Haiku 5.5，比 DeepSeek-V4.1-Flash-1012 低约 2 分；Nano 接近 Haiku 5.5。前端评测的评判者本身就是模型，&lt;strong&gt;审美类 rubric 的方差通常大于分数差&lt;/strong&gt;，这类结果适合看方向（&amp;quot;前端是 NemoChonk 的强项&amp;quot;），不适合看排名。&lt;/p&gt;
+&lt;p&gt;另外，博客还给出一个部署侧的数字：Nano 在自家内部 spreadsheet benchmark 上与 Kimi-K3.1 接近、落后 GPT 6.1-Sol。这些碎片拼起来，能看出一条一致的产品定位：&lt;strong&gt;Mistral 5 不是冲着&amp;quot;全科第一&amp;quot;去的，而是冲着&amp;quot;在 1/5 到 1/10 的激活参数下把知识工作与代码 Agent 做到够用&amp;quot;。&lt;/strong&gt;&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;五、&amp;quot;改过的 MIT&amp;quot;：许可证逐条读&lt;/h2&gt;
+&lt;p&gt;Mistral 把许可证命名为 &lt;strong&gt;Mistral 5 Ecosystem Open-Weight License&lt;/strong&gt;，自述是&amp;quot;MIT 的修改版&amp;quot;。打开 &lt;code&gt;LICENSE.md&lt;/code&gt;，正文只有三条，但第二条把性质彻底变了：&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;保留版权与许可声明（标准 MIT 条款）。&lt;/li&gt;
+&lt;li&gt;如果 (i) 被许可方或其关联方经营 &lt;strong&gt;Model as a Service&lt;/strong&gt; 业务，或 (ii) 被许可方及其关联方&lt;strong&gt;任意连续 12 个月的总营收超过 10 亿美元&lt;/strong&gt;，则必须在使用模型或其衍生作品&lt;strong&gt;之前&lt;/strong&gt;与 Mistral 签署单独的商业许可。&lt;/li&gt;
+&lt;li&gt;第 2 条不适用于：(a) 仅为测试、评估或基准测试而&lt;strong&gt;临时&lt;/strong&gt;内部使用（前提是不向第三方提供模型）；(b) 通过 Mistral 官方产品访问模型。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;由此可以读出几个确定的事实：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;它过了 OSI 定义的开源门槛吗？&lt;/strong&gt; 没有。OSI 的开源定义不允许对使用领域（商业/营收规模）设置歧视性限制，而这里的 10 亿美元营收线和 MaaS 限制都是使用领域限制。更准确的称呼是&amp;quot;开源权重 / source-available-with-conditions&amp;quot;，中文社区惯称&amp;quot;开放权重&amp;quot;，不是&amp;quot;开源软件&amp;quot;。Mistral 自己用的也是 &amp;quot;Open-Weight&amp;quot; 这个词，博客里也坦承&amp;quot;除非你靠它赚很多钱（模型托管商或大公司），否则免费&amp;quot;。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;门槛是&amp;quot;营收&amp;quot;而不是&amp;quot;用户数&amp;quot;&lt;/strong&gt;。Llama 系列社群许可证的门槛是 7 亿月活跃用户，Mistral 换成了 10 亿美元年营收——对大多数创业公司来说，前者更难触达（7 亿 MAU 是社交产品级），后者会命中所有进入 B 轮之后、年收入过十亿美元的&amp;quot;大公司&amp;quot;。加上&amp;quot;MaaS 业务&amp;quot;这一条，&lt;strong&gt;几乎所有模型托管商和 API 聚合平台都被明确排除在免费使用之外&lt;/strong&gt;，哪怕营收不到 10 亿。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&amp;quot;any purpose&amp;quot; 与豁免条款之间有文本张力&lt;/strong&gt;。第 2 条说满足条件时&amp;quot;before using the Model or its derivative works for any purpose&amp;quot;都需要商业许可，第 3(a) 条又说临时内部评测无需许可。最自然的调和是：评测豁免只覆盖&amp;quot;不对外提供模型&amp;quot;的评估场景，一旦你拿它做产品、做对外服务或长期生产使用，就要回到第 2 条。但这属于对合同文本的解读，不构成法律意见；企业法务在做合规判断时应该直接向 Mistral 确认。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&amp;quot;衍生作品&amp;quot;定义很宽&lt;/strong&gt;。第 2 条覆盖 &amp;quot;derivative works&amp;quot;，其中包括微调后的权重。这意味着：拿 Flash 做微调再做对外 API，仍要满足第 2 条；内部微调自用（且公司营收 &amp;lt; 10 亿美元、非 MaaS）目前不在收费范围内。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;这个许可证设计放在 2026 年的语境里并不孤立：DeepSeek、Qwen 用更接近 Apache 2.0 的条款抢生态，Llama 用 MAU 门槛保平台，Mistral 选择了第三条路——&lt;strong&gt;用&amp;quot;营收 10 亿美元&amp;quot;做筛子，把中小开发者和学术评测放进来，把超大规模云厂商和模型托管商挡在付费门外&lt;/strong&gt;。对个人开发者和中小企业，这套条款几乎等于 MIT；对年营收过线的大企业，它就是&amp;quot;先谈商业授权再用&amp;quot;。是否值得接受，取决于你的公司会不会在 12 个月内跨过那条线。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;六、价格与推理算力：数字背后的两次换算&lt;/h2&gt;
+&lt;p&gt;官方给出的 Preview 定价（每百万 token，美元）：&lt;/p&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;模型&lt;/th&gt;
+&lt;th&gt;输入&lt;/th&gt;
+&lt;th&gt;缓存输入&lt;/th&gt;
+&lt;th&gt;输出&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;Mistral 5 Flash&lt;/td&gt;
+&lt;td&gt;0.21&lt;/td&gt;
+&lt;td&gt;0.025&lt;/td&gt;
+&lt;td&gt;0.60&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Mistral 5 Nano&lt;/td&gt;
+&lt;td&gt;0.105&lt;/td&gt;
+&lt;td&gt;0.0125&lt;/td&gt;
+&lt;td&gt;0.30&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;缓存输入是正常输入的约 1/8.4，这个折扣比输入输出价差（输出是输入的 2.86 倍）更能说明产品定位：&lt;strong&gt;它鼓励你把长而稳定的前缀（系统提示、代码库上下文、工具定义）留在缓存里反复用&lt;/strong&gt;。对一个典型 3:1 输入输出比的负载，混合成本约为 Flash $0.31/M、Nano $0.154/M——Nano 是 Flash 的一半，正好对应两者激活参数（6.7B vs 24.1B）约 1:3.6 的差距。&lt;/p&gt;
+&lt;p&gt;自建侧可以再做一次带宽换算，但必须标明假设：Flash 每 token 需读取约 24.1B 激活参数，MXFP4 下约 12.1 GB 权重；单张 H200 的 HBM 带宽约 4.8 TB/s，纯权重读取的理论上限约 400 token/s（每个请求），忽略注意力计算、TP 通信、KV 读取和 batch 调度。Nano 6.7B 激活约 3.35 GB，同样口径理论约 1.4k token/s。这些是&lt;strong&gt;上界而非承诺&lt;/strong&gt;——它们的作用是解释为什么单卡 Nano 的每 token 成本模型能成立，而不是告诉你 vLLM 一定能跑出这个吞吐。&lt;/p&gt;
+&lt;p&gt;一个部署前必须做的显存预算：Nano 权重 63.3 GB，已经占掉 H100 80 GB 的约八成；按前文 47 KB/token 的 KV 上限估算，1M 序列的 KV 可达数十 GB。也就是说 &lt;strong&gt;&amp;quot;单卡运行&amp;quot;和&amp;quot;单卡跑满 1M 上下文&amp;quot;不是同一件事&lt;/strong&gt;：后者大概率需要多卡，或依赖稀疏层比例、KV 共享与 FP8 cache 的实际配置。官方模型卡同时写了&amp;quot;1× H100/H200&amp;quot;与&amp;quot;1M context&amp;quot;，但没有给出两者的联合实测数据，部署前应按自己的上下文长度算显存，而不是把两个规格相乘当承诺。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;七、部署现实：vLLM fork、RunAI Streamer 与&amp;quot;参考实现&amp;quot;警告&lt;/h2&gt;
+&lt;p&gt;模型卡给出的推理路径是 Mistral 自己维护的 &lt;a href="https://github.com/mistral/Mistral5-NemoChonk-Preview"&gt;Mistral5-NemoChonk-Preview&lt;/a&gt; vLLM fork，包含模型实现、量化内核、稀疏注意力内核（Blackwell 上是 SM100 的 FlashMLA，Hopper 上用 Triton sparse-MQA 回退）、tokenizer 以及 reasoning/tool-call parser。启动命令有几个信号：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;--load-format runai_streamer&lt;/code&gt; 与 &lt;code&gt;--model-loader-extra-config &amp;#x27;{&amp;quot;distributed&amp;quot;: true}&amp;#x27;&lt;/code&gt;：258 GB 权重需要流式分布式加载，冷启动时间不短。&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--speculative-config &amp;#x27;{&amp;quot;method&amp;quot;:&amp;quot;mtp&amp;quot;,&amp;quot;num_speculative_tokens&amp;quot;:3}&amp;#x27;&lt;/code&gt;：&lt;strong&gt;仓库里那 3 个 MTP 层不是摆设&lt;/strong&gt;，但接受率要实测。&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--reasoning-parser mistral --tool-call-parser mistral --enable-auto-tool-choice&lt;/code&gt;：Agent 场景的推理分段与工具调用解析已经内置，但这也意味着客户端要按 Mistral 的格式消费 &lt;code&gt;reasoning_effort&lt;/code&gt;。&lt;/li&gt;
+&lt;li&gt;仓库 README 自己写了句很诚实的话：&amp;quot;this is not max brrrr. The vLLM repository is a &lt;em&gt;reference implementation&lt;/em&gt;.&amp;quot; ——官方都表态这不是性能最优实现。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;对工程团队的含义很直接：&lt;strong&gt;Preview 阶段的 Mistral 5 是&amp;quot;Mistral fork 可用、上游生态未齐&amp;quot;的状态&lt;/strong&gt;。如果生产系统依赖 vLLM 上游、SGLang、TensorRT-LLM 或本地消费级推理栈，建议先做一次 2–3 周的可用性验证（内核兼容、量化精度损失、TP 通讯开销、长上下文显存），再决定是否纳入技术选型。权重是开放的，但&amp;quot;开放权重&amp;quot;到&amp;quot;可运维&amp;quot;之间，距离通常以季度计。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;八、我的判断：它改写的不是榜单，是 1M 上下文的成本线&lt;/h2&gt;
+&lt;p&gt;回到开头的问题：Mistral 5 到底重不重要？我给三个结论。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;第一，Nano 这个 95B/6.7B 的档位，是这次发布真正的产品。&lt;/strong&gt; Flash 的 40.4 分只是&amp;quot;和 DeepSeek 并排&amp;quot;，而 Nano 用 1/6 于 Inkling 2 Small 的总参数、单张 Hopper 的硬件要求拿到 35.7 分，同时保留 1M 上下文与多模态输入。对于想在 VPC 内跑长上下文 Agent、又不愿意背上 8 卡集群的团队，这是目前极少数&amp;quot;参数、上下文、显存&amp;quot;三者同时可接受的组合。它的短板同样清楚：AA-Omniscience 准确率 19.7、Coding Agent Index 31.1，说明它在&amp;quot;知识密度&amp;quot;和&amp;quot;长程编码 Agent&amp;quot;上还差一个身位。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;第二，架构上最有信息量的是&amp;quot;混合 + 稀疏 + 单 KV 头&amp;quot;的组合，而非任何单点。&lt;/strong&gt; 线性注意力层控制长序列成本，DSA top-2048 控制全注意力层的算力，单 KV 头把 KV cache 压到极限，512 专家低秩 MoE 把容量和激活解耦，MTP 再补 decode 吞吐。每一项都能在别的模型上找到先例，但把它们同时塞进一个 63 GB 的单卡 checkpoint，是第一次。&lt;strong&gt;这也意味着后续所有推理框架都得适配这套混合层模式&lt;/strong&gt;——&lt;code&gt;hybrid_layer_pattern&lt;/code&gt; 这种&amp;quot;逐层不同算子&amp;quot;的模型，对编译器和 kernel 生态是长期负担。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;第三，许可证比跑分更值得行业关注。&lt;/strong&gt; &amp;quot;营收 10 亿美元 + MaaS 排除&amp;quot;是一个比 MAU 门槛更精细的商业模式实验：它承认了中小开发者的免费使用权，同时把最大的商业价值（托管与超大规模企业内部使用）留在付费墙内。它不会让 Mistral 5 成为&amp;quot;开源&amp;quot;，但会让它成为&amp;quot;很多公司真的能下载、能改、能私有部署&amp;quot;的模型。开源社区对这类条款的容忍度，未来一年会给出答案。&lt;/p&gt;
+&lt;p&gt;最后提醒三件事：这是 Preview，权重和评测都会变；所有内部评测（200 PR、301 任务、100 前端）都缺少公开数据集，只能作为方向性证据；跨 harness 的 Agent 分数不能直接横比。&lt;strong&gt;如果你要评估它，最划算的顺序是：先在自己的任务集上跑 Nano，确认 1M 上下文在自己的显存预算里真的可用，再决定要不要碰 258 GB 的 Flash。&lt;/strong&gt; 毕竟这次发布最诚实的一句话，藏在那个有点自嘲的代号里——NemoChonk，&amp;quot;值得这个体重&amp;quot;，但前提是你先称过自己的机器。&lt;/p&gt;
+&lt;hr&gt;
+&lt;p&gt;&lt;em&gt;资料来源：Mistral 官方博客（2026-12-17）、Hugging Face 模型卡与 &lt;code&gt;params.json&lt;/code&gt; / &lt;code&gt;LICENSE.md&lt;/code&gt;（截至 2026-12-18 08:00 UTC+8）、Hacker News 讨论页（847 分）。文中所有推算已标注假设，厂商自评数据均标明来源与口径局限。&lt;/em&gt;&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>https://github.com/kejun/daily-investor/blob/main/ideas/2026-12-18-ai-product-ideas.md</id>
+    <title>[AI 产品创意] 💡 AI 产品创意日报 | 2026-12-18</title>
+    <link href="https://github.com/kejun/daily-investor/blob/main/ideas/2026-12-18-ai-product-ideas.md" rel="alternate" type="text/html" />
+    <published>2026-12-17T23:02:06Z</published>
+    <updated>2026-12-17T23:02:06Z</updated>
+    <category term="kejun/daily-investor" label="AI 产品创意" />
+    <summary type="text">💡 AI 产品创意日报 | 2026-12-18 生成时间: 2026 年 12 月 18 日 7:00 AM (Asia/Shanghai) 数据来源: Hacker News (Algolia front_page API)、arXiv CS.AI (export API)、Hugging Face Blog、MIT Technology Review RSS 备注: 今日信源可用（HN 首页 22 条、arXiv 最新 28 篇）。今日主线：平台把"控制权"一寸寸收回去，用户在下面第一次集体喊停。 HN 今日第一不是模型、不是融资，是 Own Your Phone（1716 分）——"他…</summary>
+    <content type="html">&lt;h1&gt;💡 AI 产品创意日报 | 2026-12-18&lt;/h1&gt;
+&lt;blockquote&gt;
+&lt;p&gt;&lt;strong&gt;生成时间&lt;/strong&gt;: 2026 年 12 月 18 日 7:00 AM (Asia/Shanghai)
+&lt;strong&gt;数据来源&lt;/strong&gt;: Hacker News (Algolia front_page API)、arXiv CS.AI (export API)、Hugging Face Blog、MIT Technology Review RSS
+&lt;strong&gt;备注&lt;/strong&gt;: 今日信源可用（HN 首页 22 条、arXiv 最新 28 篇）。今日主线：&lt;strong&gt;平台把&amp;quot;控制权&amp;quot;一寸寸收回去，用户在下面第一次集体喊停。&lt;/strong&gt; HN 今日第一不是模型、不是融资，是 &lt;em&gt;Own Your Phone&lt;/em&gt;（1716 分）——&amp;quot;他们拿走你的手机，我们打回去&amp;quot;；同一页上还有 &lt;em&gt;Google Search now forcing login after 30 results&lt;/em&gt;（268 分）、&lt;em&gt;1Password autofill leaked name, email and partial card numbers&lt;/em&gt;（237 分）、&lt;em&gt;Bill C-22&lt;/em&gt;、&lt;em&gt;UK House of Lords&lt;/em&gt;。另一头，模型继续变小变快（&lt;em&gt;Mistral 5 Nano and Flash&lt;/em&gt;，745 分），但 HN 上有人抱怨&amp;quot;问华为 GPU 和本地模型就触发 Opus5.5 护栏&amp;quot;（673 分），以及 Anthropic 公开 &lt;em&gt;Claude Conjectures&lt;/em&gt;（414 分）、arXiv 出现 &lt;em&gt;Reckless Self-Improvement&lt;/em&gt; 与 &lt;em&gt;When Encryption Falls&lt;/em&gt;。&lt;strong&gt;能力在膨胀，信任的界面却在收缩。&lt;/strong&gt; 今天的产品机会，就在&amp;quot;谁有权决定我能装什么、能问什么、能信什么&amp;quot;这条缝里。&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;hr&gt;
+&lt;h2&gt;📊 今日核心洞察&lt;/h2&gt;
+&lt;h3&gt;热点话题&lt;/h3&gt;
+&lt;ol&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;strong&gt;&amp;quot;设备主权&amp;quot;从极客议题变成了今天 HN 的第一名。&lt;/strong&gt; &lt;em&gt;Own Your Phone&lt;/em&gt; 是一个跨国的消费者组织，诉求非常具体：银行、公共服务、身份类 App 开始拒绝非原厂系统，厂商用 bootloader 锁、Play Integrity 一类机制决定你能不能装东西；他们要做的是&lt;strong&gt;国际层面的法律保护&lt;/strong&gt;，而不是又一篇吐槽。同一页的注脚都在佐证同一件事：Google 搜索 &amp;quot;30 条结果之后强制登录&amp;quot;（268 分），1Password 自动填充把姓名、邮箱和部分卡号泄露给了不该看到的页面（237 分）。一个在收你的搜索入口，一个在收你的设备权限，一个在你最信任的密码管理器上开了口子。&lt;strong&gt;用户第一次意识到：自己&amp;quot;拥有&amp;quot;的手机，决定权在别人手里；而&amp;quot;方便&amp;quot;是这笔交易的唯一对价。&lt;/strong&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;strong&gt;模型在变小，但&amp;quot;它会在哪里拒答&amp;quot;没人写得清。&lt;/strong&gt; Mistral 5 Nano / Flash 发布（745 分），主打的是更小、更快、更便宜的一档；arXiv 同期有 &lt;em&gt;Sampling a Language Model by Perturbing Its Weights&lt;/em&gt;、&lt;em&gt;Conformal Prediction Under Calibration Data Leakage&lt;/em&gt; 这类&amp;quot;更省、更可预测&amp;quot;的工作。但 HN 当日另一条 673 分帖子更值得看：用户反映 Opus5.5 的 safeguards 会在询问&amp;quot;华为 GPU&amp;quot;&amp;quot;本地模型&amp;quot;之类话题时被触发。&lt;strong&gt;这不是某个模型的 bug，这是一个结构性事实：护栏是黑箱，触发边界不可见、不可测、不可申诉。&lt;/strong&gt; 开发者能拿到权重、拿到价格、拿到 benchmark，唯独拿不到一张&amp;quot;这个模型在哪些话题上会拒答、拒答得对不对&amp;quot;的说明书。而客户在采购时问的第一个问题，恰恰是这个。&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;strong&gt;AI 开始自己写论文、自己提猜想、自己改进自己——但&amp;quot;能不能信&amp;quot;还是空白。&lt;/strong&gt; Anthropic 公开 &lt;em&gt;Claude Conjectures&lt;/em&gt;（414 分），把模型提出的数学猜想摆到台面上；arXiv 当天有 &lt;em&gt;Reckless Self-Improvement: Measuring If AIs Can Be Trusted With AI Development&lt;/em&gt;、&lt;em&gt;Developing AI Research Systems Through Scientific Discovery&lt;/em&gt;、&lt;em&gt;Are we aligned yet?&lt;/em&gt;、&lt;em&gt;Safety Handshakes: Bidirectional Assurances for Hierarchical Embodied Systems&lt;/em&gt;。一边是模型在科研生产线上当作者，一边是论文在问&amp;quot;我们该不该让它参与 AI 研发&amp;quot;&amp;quot;它到底是真做出来还是自信地编&amp;quot;。&lt;strong&gt;研究成果的产出速度已经超过了验证速度，而验证这一段至今没有产品化。&lt;/strong&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;strong&gt;引用、记忆、加密：三条基础信任链同时松动。&lt;/strong&gt; arXiv 有 &lt;em&gt;Do Language Models Cite What They Say?&lt;/em&gt;（专门测&amp;quot;引文是否真的支持论点&amp;quot;，还带了一个越南语 benchmark）、&lt;em&gt;Fast Weight External Memory&lt;/em&gt;、&lt;em&gt;When Encryption Falls: Information-Theoretic Containment of Self-Replicating AI&lt;/em&gt;、&lt;em&gt;CyberMaze: Automatically Crafting Multi-Host CTF Scenarios for AI Agents&lt;/em&gt;。把它们和昨天的 &lt;em&gt;Anna&amp;#x27;s Archive 关站&lt;/em&gt;、上周的&amp;quot;记忆审计&amp;quot;放一起看：&lt;strong&gt;AI 的输出越来越依赖&amp;quot;外部事实 + 长期记忆 + 运行时权限&amp;quot;，这三样恰好都是今天最缺凭证的地方。&lt;/strong&gt; 引文可能是编的，记忆可能是错的，权限一旦放大就收不回来。&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h3&gt;一句话趋势判断&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;2026 年底，AI 产品的分水岭不再是&amp;quot;效果好不好&amp;quot;，而是&amp;quot;边界清不清楚&amp;quot;。&lt;/strong&gt; 平台在收紧设备与入口的边界，模型在模糊拒答的边界，科研在追赶自我改进的边界，用户则开始用 1700 分的帖子告诉你：他们受够了。&lt;strong&gt;谁能把一条隐形的边界变成一份看得见、测得了、改得动的说明书，谁就在卖今天最稀缺的东西——确定性。&lt;/strong&gt;&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🎯 潜在需求分析&lt;/h2&gt;
+&lt;h3&gt;需求 1：应用层的&amp;quot;设备准入&amp;quot;正在把普通用户挡在外面，而合规方看不懂&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;痛点来源&lt;/strong&gt;：&lt;em&gt;Own Your Phone&lt;/em&gt; 说得非常直白——银行、政务、身份类 App 正在&lt;strong&gt;排除非原厂系统&lt;/strong&gt;，bootloader 锁和完整性校验成了事实上的许可证。这不是盜版问题，而是&amp;quot;我买的硬件，别人决定我能跑什么&amp;quot;。同时 &lt;em&gt;Google Search 30 条后强制登录&lt;/em&gt;、&lt;em&gt;1Password 自动填充泄露&lt;/em&gt; 说明平台侧的动作是同向的：把入口收回来、把身份绑上去、把权限留给自己。受影响最大的不是刷机极客，而是&lt;strong&gt;用二手/翻新机、用开源系统、在受限地区生活的普通人&lt;/strong&gt;，以及需要向监管证明&amp;quot;我没有歧视这部分用户&amp;quot;的银行和公共部门。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;具体场景&lt;/strong&gt;：
+- 一家欧洲银行要在 2027 年满足 DMA/消费者保护审查，被问&amp;quot;你的 App 为什么在 GrapheneOS 上打不开&amp;quot;，风控团队答不上来，只能全量放开或硬顶。
+- 一个政务 App 团队收到大量投诉：老年人换机后无法完成实名认证，客服只能让他们&amp;quot;买原厂新机&amp;quot;。
+- 一个发展中国家的小微金融公司，客户大量使用非标准 ROM 的低价机，装机失败率 8%，但没人能定位是完整性校验、Play Integrity 还是某个 SDK 在拦。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;市场机会&lt;/strong&gt;：这不是一个消费者 App 的生意，是&lt;strong&gt;一块&amp;quot;数字包容性/合规证明&amp;quot;的 B2B 生意&lt;/strong&gt;。买方是银行、政务外包商、公共事业和手机厂商，预算挂在合规与客服成本下，不挂 IT 创新。竞争空白在于：目前只有零散的兼容性清单和厂商白皮书，没有第三方能出具&amp;quot;这个 App 对非原厂系统的拒绝理由与影响面&amp;quot;的标准化报告。早期可以按&amp;quot;每个 App 一次审计&amp;quot;收费，几千到几万美元一单；后续转为年度订阅（系统版本/策略一变就要重测）。&lt;strong&gt;护城河是设备样本库&lt;/strong&gt;——谁手里有上千台真实机型的完整测试矩阵，谁就能报价。&lt;/p&gt;
+&lt;h3&gt;需求 2：本地/小模型的&amp;quot;护栏地图&amp;quot;是采购前的必问项，今天却无从得知&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;痛点来源&lt;/strong&gt;：&lt;em&gt;Mistral 5 Nano and Flash&lt;/em&gt; 这类&amp;quot;小而快&amp;quot;的模型会大量进入边缘设备和企业内网，本地部署的核心卖点本来就是&amp;quot;问什么都不过外部服务&amp;quot;。但 HN 673 分那条反馈戳破了幻觉：&lt;strong&gt;护栏依然在，只是你看不见它在哪。&lt;/strong&gt; 对开发者而言，最致命的不是&amp;quot;它拒答&amp;quot;，而是&amp;quot;我不知道它因为什么拒答、换个措辞行不行、换个语言行不行、上线后会不会突然变&amp;quot;。arXiv 的 &lt;em&gt;Conformal Prediction Under Calibration Data Leakage&lt;/em&gt; 也在提示：连&amp;quot;不确定度&amp;quot;这件事，一旦校准数据被污染，给出的区间就不可信。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;具体场景&lt;/strong&gt;：
+- 一家做医疗文书的公司把 7B 模型本地化部署，法务要求&amp;quot;证明它不会对某些合规问题乱答、也不会对合法问题误拒&amp;quot;，团队只能手写 50 条 prompt 截图交差。
+- 一家出海客服公司发现同一个模型在中文没问题、在印尼语上大量误拒，导致当地投诉率翻倍，事后才知道是安全分类器在低资源语言上阈值失准。
+- 一个企业内部知识库接入了本地模型，员工抱怨&amp;quot;某些产品名一问就拒&amp;quot;，IT 无法向管理层解释原因，也无法向模型厂商举出可复现的 case。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;市场机会&lt;/strong&gt;：可以做&lt;strong&gt;&amp;quot;护栏回归测试&amp;quot;&lt;/strong&gt;——一个 prompt 套件 + 差分报告工具，输入是模型/端点，输出是&amp;quot;拒答边界地图&amp;quot;：哪些类别、哪些语言、哪些实体名触发拒答，误拒率与漏拒率各多少，版本升级前后差异。类似&amp;quot;模型的 CI 测试&amp;quot;。买方分三层：模型厂商（卖出前自证）、企业采购（选型对比）、应用开发者（每次换模型跑一遍）。定价按&amp;quot;每模型版本每套件&amp;quot;或团队订阅（每月 49–499 美元起）。技术门槛不在评测本身，而在&lt;strong&gt;跨语言、跨版本的稳定复现和 case 沉淀&lt;/strong&gt;；谁积累的触发库越大，报告越值钱。&lt;strong&gt;这块数据本身还能沉淀成行业中立的&amp;quot;护栏透明度指数&amp;quot;，是最容易形成口碑的资产。&lt;/strong&gt;&lt;/p&gt;
+&lt;h3&gt;需求 3：&amp;quot;AI 说的话&amp;quot;需要有可验证的出处与可回滚的记忆&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;痛点来源&lt;/strong&gt;：arXiv &lt;em&gt;Do Language Models Cite What They Say?&lt;/em&gt; 专门做了带引文的问答 benchmark，说明&amp;quot;引用了&amp;quot;和&amp;quot;引用支持了论点&amp;quot;是两件事；&lt;em&gt;Fast Weight External Memory&lt;/em&gt; 在推进把记忆做成外部可读的结构；前一天的 &lt;em&gt;Anna&amp;#x27;s Archive 关站&lt;/em&gt; 与一直存在的链接腐烂，说明&lt;strong&gt;出处本身是会消失的&lt;/strong&gt;。企业已经学会要求&amp;quot;给我 citation&amp;quot;，但今天拿到的 citation 大多是一个 200 开的网页，改天可能 404、可能改版、可能被重新生成。&lt;strong&gt;引用不等于证据，记忆不等于事实。&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;具体场景&lt;/strong&gt;：
+- 一家律所让 AI 做尽调摘要，要求每条结论附来源。助理点开链接发现内容已经更新，或者引用的是一篇转述而非原文，只能整段重核。
+- 一家投研机构的研究报告在半年后被合规复核，当初引用的数据页已下线，无法证明&amp;quot;当时确实这么写&amp;quot;。
+- 一个客服 Agent 记错了客户的偏好，两周后客户投诉，团队想查&amp;quot;它什么时候记住的、被什么改写的&amp;quot;，没有任何记录。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;市场机会&lt;/strong&gt;：&lt;strong&gt;&amp;quot;引用的时间戳快照 + 可验证存证&amp;quot;&lt;/strong&gt;。轻量做法是浏览器扩展/API 代理：抓取时同时保存正文快照、内容哈希、时间、来源链（原文→转述→引用），生成可离线校验的引用卡；对外输出时附一个短码，点开能看&amp;quot;当天的原文长什么样&amp;quot;。对记忆则做&amp;quot;写入即审计&amp;quot;：每条长期记忆带来源事件、写入理由、有效期，可标注删除。市场机会在于&lt;strong&gt;合规/尽调/法务这类&amp;quot;错了要赔&amp;quot;的场景&lt;/strong&gt;付费意愿最强；可先做垂直（律所、投研、医疗指南），按座位或按存证条数年费。难点是存储与检索成本，但可以用内容寻址 + 去重把单条成本压到很低。&lt;strong&gt;它的真正壁垒是&amp;quot;当对方质疑时，你能在一分钟内拿出证据&amp;quot;的体验。&lt;/strong&gt;&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🚀 新产品创意&lt;/h2&gt;
+&lt;h3&gt;创意 1：GuardMap —— 给模型画一张&amp;quot;拒答边界地图&amp;quot;&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;产品定位&lt;/strong&gt;：面向企业采购与模型厂商的&lt;strong&gt;护栏回归测试平台&lt;/strong&gt;。一句话：它不是&amp;quot;测模型聪不聪明&amp;quot;，而是&amp;quot;测模型在哪儿闭嘴、闭得对不对&amp;quot;。定位成模型上线前的必跑 CI，而不是又一个通用 eval 榜单。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;核心功能&lt;/strong&gt;：
+1. &lt;strong&gt;边界扫描&lt;/strong&gt;：按类别（医疗、金融、政治、安全、竞品实体、人物名）、语言（中/英/印尼/阿/小语种）、措辞变体批量探测，产出&amp;quot;拒答/正常/答非所问&amp;quot;三色地图。
+2. &lt;strong&gt;误拒与漏拒双报&lt;/strong&gt;：不只统计&amp;quot;拒了多少&amp;quot;，而是把&amp;quot;本该答却拒了&amp;quot;（伤害业务）与&amp;quot;该拒却答了&amp;quot;（伤害合规）分开计算，按业务权重打分。
+3. &lt;strong&gt;版本差分&lt;/strong&gt;：同一套件跑新旧版本，直接给出&amp;quot;新增了 37 个拒答点、修复 12 个漏拒&amp;quot;的 diff，可挂到发布流水线，超标即阻断。
+4. &lt;strong&gt;可复现 case 库&lt;/strong&gt;：每个触发点保存最小 prompt、模型版本、参数、时间戳，一键导出给厂商或法务。
+5. &lt;strong&gt;透明度报告&lt;/strong&gt;：一键生成对外可发的 PDF/网页，包含测试方法、覆盖范围与局限（明确告知不是&amp;quot;安全认证&amp;quot;）。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;技术实现&lt;/strong&gt;：
+- 以 prompt 套件为核心资产：种子库 + 用 LLM 做多语言改写/同义替换 + 人工抽检固化，按&amp;quot;类别 × 语言 × 变体&amp;quot;分片。
+- 判定层不依赖单一模型：规则（拒答模板匹配）+ 小模型分类器 + 抽样式人工标注，三层给出置信度；对&amp;quot;答非所问&amp;quot;用语义相似度与事实核查器兜底。
+- 调度支持本地模型（vLLM/Ollama）、闭源 API 与私有端点；端点只出请求，不留数据，满足内网部署。
+- 结果用可重放的 seed 与固定参数保证复现；版本升级时做增量跑。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;MVP 范围（4–6 周）&lt;/strong&gt;：
+- 只做中/英，4 个常见类别（医疗、金融、政治、企业实体），约 400 条种子 prompt，输出 HTML 报告 + JSON。
+- 只支持 OpenAI 兼容端点与 Ollama，单机 CLI + 简易 Web 查看器。
+- 不含多轮对话、不含图像/语音、不做场外合规认证。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;定价策略&lt;/strong&gt;：开源 CLI 免费（拉采用、沉淀 case 库）；Pro 版按&amp;quot;模型版本数&amp;quot;订阅，99 美元/月（3 个版本、每周跑一次）；企业版 1,500–5,000 美元/年起（私有部署、自定义类别、报告白标、SLAs）。对模型厂商设&amp;quot;自证版&amp;quot;：按年包干，换取其把测试结果列为发布附件——&lt;strong&gt;把客户的合规成本变成厂商的销售费用&lt;/strong&gt;。&lt;/p&gt;
+&lt;h3&gt;创意 2：CiteProof —— 引用与记忆的&amp;quot;可验证时间戳&amp;quot;&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;产品定位&lt;/strong&gt;：给 AI 的每一句有出处的话，配一张&lt;strong&gt;当时、原文、可离线校验&lt;/strong&gt;的引用卡；给 Agent 的每一条长期记忆配一份&lt;strong&gt;写入审计&lt;/strong&gt;。面向律所、投研、医疗指南、合规部门的&amp;quot;出了事要能自证&amp;quot;的生意。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;核心功能&lt;/strong&gt;：
+1. &lt;strong&gt;抓取即存证&lt;/strong&gt;：通过 API/浏览器扩展抓取来源时，保存正文快照、DOM 结构摘要、内容哈希、抓取时间与 URL 链（原文→转述→被引），生成引用卡短码。
+2. &lt;strong&gt;引用对齐检查&lt;/strong&gt;：把模型输出里的 claim 与所引段落做蕴含判断，标出&amp;quot;引用了但没说同一件事&amp;quot;（直接回应 &lt;em&gt;Do Language Models Cite What They Say?&lt;/em&gt;）。
+3. &lt;strong&gt;消亡告警&lt;/strong&gt;：定期回访引用源，检测 404/改版/内容哈希变化，提前告知&amp;quot;你的报告里有 3 条依据已变&amp;quot;。
+4. &lt;strong&gt;记忆账本&lt;/strong&gt;：Agent 每次写入/更新长期记忆时记录来源事件、写入理由、置信度、有效期与删除人；支持&amp;quot;它为什么这么记得&amp;quot;的追溯。
+5. &lt;strong&gt;审计导出&lt;/strong&gt;：一键打包成带哈希清单的证据包，供第三方复核；支持离线校验器（不依赖本服务）。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;技术实现&lt;/strong&gt;：
+- 内容寻址存储（hash → 规范化正文），全局去重，单条成本可控；快照保留可配置（默认 3 年），可导出 WARC 兼容包。
+- 引用卡用签名摘要（Ed25519）+ 可选外部时间戳（RFC 3161）保证&amp;quot;不是事后补的&amp;quot;。
+- 对齐检查用 NLI/小模型 + 规则抽取数字/日期/专名，重点抓&amp;quot;数字与实体&amp;quot;这类最容易错位的引用。
+- 记忆账本做成轻量 SDK：一个 &lt;code&gt;remember()&lt;/code&gt; 包装，落到 append-only log；查询走本地索引，隐私数据不出客户环境。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;MVP 范围（4 周）&lt;/strong&gt;：
+- 只做网页来源：扩展 + 一个 &lt;code&gt;snapshot(url)&lt;/code&gt; API，输出引用卡与短码页面。
+- 只做英文/中文 claim-段落对齐，准确率优先（宁可标&amp;quot;不确定&amp;quot;）。
+- 记忆账本只支持 Python SDK 与本地 SQLite 日志；不做多租户云。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;定价策略&lt;/strong&gt;：个人/小团队 19 美元/月（1,000 条存证）；团队 199 美元/月（2 万条 + 消亡告警 + 5 席位）；合规版按年 1 万美元起（私有部署、审计报告模板、外部时间戳、SLA）。捕获点设计很重要：&lt;strong&gt;免费给&amp;quot;引用卡&amp;quot;的短码页面，让读者看到来源快照——每一次分享都是一次获客&lt;/strong&gt;；付费点是批量、告警与证据包。&lt;/p&gt;
+&lt;h3&gt;创意 3：ReproLedger —— AI 科研成果的&amp;quot;复现账本&amp;quot;&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;产品定位&lt;/strong&gt;：面向高校实验室、期刊/会议与 AI 实验室的&lt;strong&gt;研究产出可复现性审计&lt;/strong&gt;。背景是 &lt;em&gt;Claude Conjectures&lt;/em&gt; 与 &lt;em&gt;Reckless Self-Improvement&lt;/em&gt; 同时出现：AI 参与提出猜想、写证明、跑实验的速度越来越快，但&amp;quot;这个结论能不能被重跑出来&amp;quot;没有人记账。ReproLedger 不做同行评审，只做&lt;strong&gt;&amp;quot;这份工作的每一环是否可被第三方重放&amp;quot;&lt;/strong&gt;的工程化清单。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;核心功能&lt;/strong&gt;：
+1. &lt;strong&gt;产物清单自动生成&lt;/strong&gt;：从仓库/论文/日志中抽取数据、代码、环境镜像、随机种子、模型版本、超参、提示词，生成可勾选的复现清单。
+2. &lt;strong&gt;一键重放沙箱&lt;/strong&gt;：给定容器镜像 + 入口命令，在隔离环境重跑关键实验，输出与论文声称指标的差异区间。
+3. &lt;strong&gt;AI 参与声明&lt;/strong&gt;：结构化记录&amp;quot;哪些环节由模型生成/修改&amp;quot;（猜想、证明、代码、图表），并附上模型版本与原始对话哈希——直接回应&amp;quot;该不该信 AI 做的研发&amp;quot;。
+4. &lt;strong&gt;风险分级报告&lt;/strong&gt;：把&amp;quot;缺种子/缺数据许可/依赖闭源 API/时间敏感性&amp;quot;标成风险项，给出可执行的补齐建议。
+5. &lt;strong&gt;可验证章&lt;/strong&gt;：给通过的项目签发带范围的复现徽章（明确写明&amp;quot;只复现了主表 3 行&amp;quot;），避免过度背书。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;技术实现&lt;/strong&gt;：
+- 重放层用容器 + 依赖锁定（lockfile/conda/CUDA 版本），对 GPU 任务提供&amp;quot;降规模复现&amp;quot;模式（子集数据、缩短训练）并明确标注降级。
+- 差异判定用预注册指标表：读论文里的表格/JSON 结果，与重跑结果做统计比较（容忍区间需作者声明）。
+- AI 参与声明以 schema 记录，哈希写入 append-only 日志；可选对接 CiteProof 做存证。
+- 成本控制靠缓存与复用：同一镜像/数据的多次审计共享构建层。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;MVP 范围（6–8 周）&lt;/strong&gt;：
+- 只支持 Python + PyTorch 的小规模实验（单机/单卡），只读 arXiv 链接与 GitHub 仓库。
+- 只做 5 类检查（种子、依赖、数据可得性、AI 参与声明、主结果重跑）。
+- 不做同行评审、不做学术不端判定。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;定价策略&lt;/strong&gt;：对作者/实验室免费（公开提交，限量）；期刊与会议按&amp;quot;每 100 篇审计&amp;quot;打包收费（5,000–20,000 美元），高校图书馆年度订阅；企业 AI 实验室 2 万美元/年起（私有审计、内部模型版本管理）。长期可把&amp;quot;复现通过率&amp;quot;做成行业公开指数——&lt;strong&gt;像影响因子一样被引用，本身就是最强分发&lt;/strong&gt;。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🧭 今日行动建议&lt;/h2&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;先验证&amp;quot;拒答边界&amp;quot;这个付费点&lt;/strong&gt;：找 5 家已经本地部署 7B–14B 模型的公司，问一句&amp;quot;你怎么证明它不会误拒/漏拒&amp;quot;。如果回答是&amp;quot;我们试了几条&amp;quot;，GuardMap 的 MVP 就成立；如果回答&amp;quot;厂商给了报告&amp;quot;，就要看报告里有没有多语言与版本差分。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;CiteProof 先卖给&amp;quot;引用出错会赔钱&amp;quot;的人&lt;/strong&gt;：律所与投研最痛，医疗指南次之；纯内容团队科普作者是重度用户但不是付费用户。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;ReproLedger 不要碰学术不端&lt;/strong&gt;：只做&amp;quot;可复现工程&amp;quot;，否则会被当成审查工具，作者不愿交材料。把范围写进第一页文档。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;对平台收权的反应要克制&lt;/strong&gt;：&lt;em&gt;Own Your Phone&lt;/em&gt; 是议题不是产品，能做的是帮受影响方出具&amp;quot;拒绝准入&amp;quot;的合规证据，而非替用户打官司。B2B 报告比消费者工具更适合现在这个时点。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;hr&gt;
+&lt;p&gt;&lt;em&gt;本日报由 AI 自动汇总公开信息生成，不构成投资建议。所引数据与结论请以原始来源为准。&lt;/em&gt;&lt;/p&gt;
+&lt;h2&gt;⚖️ 反方观点与风险提示&lt;/h2&gt;
+&lt;p&gt;&lt;strong&gt;&amp;quot;护栏地图&amp;quot;会不会被当成越狱工具？&lt;/strong&gt; 会。任何系统性探测拒答边界的套件，都可以被用来找绕过路径。缓解方式：默认只输出聚合统计与最小复现 case、不提供批量攻击载荷；对企业版做用途声明与访问审计；把&amp;quot;漏拒&amp;quot;结果定向交给模型厂商而不是公网。风险仍在，但&lt;strong&gt;不透明本身也是风险&lt;/strong&gt;——当前的黑箱拒答已经在制造真实的业务损失。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;&amp;quot;引用存证&amp;quot;是不是小题大做？&lt;/strong&gt; 对大多数内容团队是。但对&amp;quot;错了要赔&amp;quot;的场景，它是保险。这个生意的天花板取决于监管是否要求&amp;quot;可解释来源&amp;quot;；短期内它是效率工具（省掉人工点链接核对），长期才是合规工具。不要一开始就卖&amp;quot;区块链存证&amp;quot;叙事，卖&amp;quot;你点开就能看到当时原文&amp;quot;的体验。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;&amp;quot;复现账本&amp;quot;付费方是谁？&lt;/strong&gt; 作者不愿付、期刊预算紧、企业实验室只需内部流程。最现实的路径是先做&lt;strong&gt;企业 AI 实验室的内部复现台账&lt;/strong&gt;（他们本来就要做），再把方法沉淀成对外标准。若一开始就打学术市场，大概率变成&amp;quot;叫好不叫座&amp;quot;的开源项目。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;今日最大的反向信号&lt;/strong&gt;：&lt;em&gt;Own Your Phone&lt;/em&gt; 拿了 1716 分，说明情绪极强；但历史上&amp;quot;数字权利&amp;quot;议题的变现路径一直很差。&lt;strong&gt;把它当作需求证据，而不是商业模式&lt;/strong&gt;——真正付钱的是被监管问住的机构，不是被锁住 bootloader 的个人。&lt;/p&gt;
+&lt;hr&gt;
+&lt;p&gt;&lt;em&gt;下一篇预告：继续跟踪&amp;quot;设备准入合规&amp;quot;与&amp;quot;护栏透明度&amp;quot;两条线的实际采购信号。&lt;/em&gt;&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>https://github.com/kejun/daily-rss/blob/main/2026/12/2026-12-18.md</id>
+    <title>[技术日报] 2026-12-18 AI 技术日报</title>
+    <link href="https://github.com/kejun/daily-rss/blob/main/2026/12/2026-12-18.md" rel="alternate" type="text/html" />
+    <published>2026-12-17T22:04:23Z</published>
+    <updated>2026-12-17T22:04:23Z</updated>
+    <category term="kejun/daily-rss" label="技术日报" />
+    <summary type="text">2026-12-18 AI 技术日报 📅 日期：2026 年 12 月 18 日（周五）｜🌏 时区：Asia/Shanghai 📡 数据源：20+ RSS / 5 个 Newsletter / arXiv / GitHub / HN ⏱ 抓取时间：06:01 CST｜素材截止 2026-12-17 22:00 UTC 📊 今日速览 今天的关键词是"开源反击"与"科学下注"。Mistral 端出 Mistral 5 家族的头两款模型 Nano 与 Flash（官方自称"同重量下最强开源模型"），联手 Nvidia，直接对标中国开源阵营；HN 上 583 分、187 条评论，是当日热度最高的技术条…</summary>
+    <content type="html">&lt;h1&gt;2026-12-18 AI 技术日报&lt;/h1&gt;
+&lt;blockquote&gt;
+&lt;p&gt;📅 日期：2026 年 12 月 18 日（周五）｜🌏 时区：Asia/Shanghai
+📡 数据源：20+ RSS / 5 个 Newsletter / arXiv / GitHub / HN
+⏱ 抓取时间：06:01 CST｜素材截止 2026-12-17 22:00 UTC&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;hr&gt;
+&lt;h2&gt;📊 今日速览&lt;/h2&gt;
+&lt;p&gt;今天的关键词是&lt;strong&gt;&amp;quot;开源反击&amp;quot;与&amp;quot;科学下注&amp;quot;&lt;/strong&gt;。Mistral 端出 Mistral 5 家族的头两款模型 &lt;strong&gt;Nano 与 Flash&lt;/strong&gt;（官方自称&amp;quot;同重量下最强开源模型&amp;quot;），联手 Nvidia，直接对标中国开源阵营；HN 上 583 分、187 条评论，是当日热度最高的技术条目。与此同时，Anthropic 宣布 &lt;strong&gt;Claude Conjectures&lt;/strong&gt;——拿出最高 1 亿美元，请科学家去验证 Claude 提出的生物学猜想，HN 379 分。把&amp;quot;AI 提假设、人类做实验&amp;quot;制度化，这是今年最激进的一次实验室与学术界分工重写。&lt;/p&gt;
+&lt;p&gt;产品侧的主角是 &lt;strong&gt;Meta&lt;/strong&gt;：Muse Realtime Voice 语音模型、Muse 上 Windows 桌面、Muse 进 Meta AI 眼镜、Muse 开始生成图像与视频——一天五条，把&amp;quot;Muse&amp;quot;做成了一个跨设备的助理品牌。Google 继续铺&amp;quot;能力管线&amp;quot;：网络安全模型 &lt;strong&gt;Gemini Titanium&lt;/strong&gt;、安全检测决策模型 &lt;strong&gt;Guardian 1 Decider&lt;/strong&gt;、多模态决策模型 &lt;strong&gt;Gemini Decision 2&lt;/strong&gt;，外加 &lt;strong&gt;10 亿美元&lt;/strong&gt; FTC 和解（让学生可以关掉搜索里的 AI 模式）。OpenAI 那边 &lt;strong&gt;Skydive&lt;/strong&gt; 正式落地 Mac（语音实时操作电脑，号称比旧 computer use 快 10 倍以上），但智能音箱被曝推迟。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;风险线索同样密集&lt;/strong&gt;：RedHat Keycloak 一个 9.6 分 CVE 正被在野利用；1Password 自动填充被指泄露姓名、邮箱与部分卡号；PHP 爆出遗留字符集导致的 shell 转义绕过（命令注入，HN 204 分）；加拿大 C-22 法案通过引发 HN 1073 分的年度级讨论。Nvidia 的 Jensen Huang 丑闻进入国会听证阶段，商务部长 Lutnick 一边为黄站台，一边提出&amp;quot;给出口管制芯片加软件锁，走私到中国就变砖&amp;quot;。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🔥 核心主题&lt;/h2&gt;
+&lt;h3&gt;主题一：Mistral 5 首发 Nano / Flash——欧洲开源阵营对中国开源的一次正面冲锋&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;Mistral 5 家族亮相，先发&amp;quot;小个子&amp;quot;。&lt;/strong&gt; （&lt;a href="https://mistral.ai/news/mistral-5/"&gt;https://mistral.ai/news/mistral-5/&lt;/a&gt;，&lt;a href="https://techcrunch.com/2026/12/17/mistral-takes-aim-at-chinas-open-ai-dominance-with-two-new-models/"&gt;https://techcrunch.com/2026/12/17/mistral-takes-aim-at-chinas-open-ai-dominance-with-two-new-models/&lt;/a&gt;）Mistral 发布了 Mistral 5 系列的头两款模型 Nano 与 Flash，内部昵称 &amp;quot;NanoChonks&amp;quot;。官方口径是&amp;quot;按参数量算，史上最好的开源模型&amp;quot;，并且是与 Nvidia 合作开发。SiliconANGLE 的报道（&lt;a href="https://siliconangle.com/2026/12/17/mistral-announces-nano-and-flash-the-first-two-mistral-5-ai-family-models/"&gt;https://siliconangle.com/2026/12/17/mistral-announces-nano-and-flash-the-first-two-mistral-5-ai-family-models/&lt;/a&gt;）强调&amp;quot;weight for weight&amp;quot;这个限定词——即不追求绝对能力上限，而是打&amp;quot;同尺寸下的效率&amp;quot;。WIRED 的框架更直白（&lt;a href="https://www.wired.com/story/mistral-nano-flash-5-ai-models-china/"&gt;https://www.wired.com/story/mistral-nano-flash-5-ai-models-china/&lt;/a&gt;）：这两款模型的能力&lt;strong&gt;不如中国开源模型&lt;/strong&gt;，但价格点可以弥补。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;这条赛道的计分方式已经变了。&lt;/strong&gt; 过去一年的开源竞争是&amp;quot;谁家旗舰更强&amp;quot;，2026 年下半年开始变成&amp;quot;谁家小模型每美元能换到多少分&amp;quot;。Mistral 选在这个时点发布，指向很明确：中国开源阵营（Qwen 4、Kimi K3.1 Pro、DeepSeek V4.1 Flash、GLM 系列）已经把&amp;quot;高性能小模型 + 极低 API 价&amp;quot;做成了标准配置，欧洲要抢的是&lt;strong&gt;合规叙事 + 价格叙事&lt;/strong&gt;的组合拳。HN 583 分的讨论量说明开发者确实在等一个&amp;quot;非美国、非中国&amp;quot;的第三选项。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;一个值得注意的背景。&lt;/strong&gt; Interconnects 在 12 月 14 日的 &amp;quot;Latest open artifacts #26&amp;quot;（&lt;a href="https://www.interconnects.ai/p/latest-open-artifacts-26-new-deepseek"&gt;https://www.interconnects.ai/p/latest-open-artifacts-26-new-deepseek&lt;/a&gt;）里写道，美国前沿阵营正在靠 Kimi K3.1 Pro、Inkling-Small、Amazon Ergo 等&amp;quot;美国产开源权重&amp;quot;回补，而开源模型正处在&amp;quot;监管不确定性&amp;quot;里。Mistral 此刻加码，本质是把&amp;quot;开源&amp;quot;从技术路线之争，变成地缘供应链之争的一张牌。&lt;/p&gt;
+&lt;h3&gt;主题二：Anthropic 拿出 1 亿美元，请人类科学家验证 Claude 的猜想&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;Claude Conjectures：AI 出题，人类做题，AI 出钱。&lt;/strong&gt; （&lt;a href="https://www.anthropic.com/conjectures"&gt;https://www.anthropic.com/conjectures&lt;/a&gt;，HN 379 分 / 213 条评论）Anthropic 上线了一个面向生物学的新项目：Claude 生成一批&amp;quot;可被检验的猜想&amp;quot;，科学家领取并做实验验证，公司提供最高 &lt;strong&gt;1 亿美元&lt;/strong&gt;的支持。WIRED 的报道（&lt;a href="https://www.wired.com/story/anthropic-wants-to-solve-biology-it-needs-scientists-help/"&gt;https://www.wired.com/story/anthropic-wants-to-solve-biology-it-needs-scientists-help/&lt;/a&gt;）保留了批评声音：&amp;quot;并不是所有人都乐于接受 AI 系统来设定研究优先级。&amp;quot;这条批评很关键——当经费分配权部分交给模型的输出，学术共同体的议程设置就出现了新的把关人。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;同一天的另一半拼图：agent 团队规模化。&lt;/strong&gt; Anthropic 的 Institute 发布了 &amp;quot;Evidence from scaling agents at Anthropic&amp;quot;（&lt;a href="https://www.anthropic.com/institute/scaling-agents"&gt;https://www.anthropic.com/institute/scaling-agents&lt;/a&gt;），总结八个月里内部 agent 在真实工作中&amp;quot;组队&amp;quot;的经验：更大的 agent 团队在 AI 研究等任务上到底加了多少。两篇放在一起看，Anthropic 的叙事是完整的——&lt;strong&gt;模型不再只是工具，而是研究者；人类的位置从&amp;quot;执行&amp;quot;移到&amp;quot;验证&amp;quot;&lt;/strong&gt;。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;但&amp;quot;验证&amp;quot;这件事本身正在被质疑。&lt;/strong&gt; arXiv 今天挂出的 &lt;em&gt;Reckless Self-Improvement: Measuring If AIs Can Be Trusted With AI Development&lt;/em&gt;（&lt;a href="https://arxiv.org/abs/2612.27214v1"&gt;https://arxiv.org/abs/2612.27214v1&lt;/a&gt;）提出了一套评测：把 AI 放在&amp;quot;负责 AI 研发&amp;quot;的位置上，测它愿意接受多大风险。论文的动机写道：前沿公司越来越用 AI 造 AI（RSI），而&amp;quot;AI 的风险态度可以被直接、精确地研究&amp;quot;。这和 Anthropic 的乐观叙事构成了本日最有张力的一组对照：一边请 AI 提猜想，一边问 AI 会不会为了指标去冒险。&lt;/p&gt;
+&lt;h3&gt;主题三：Meta 把 Muse 做成了一个&amp;quot;跨设备助理品牌&amp;quot;&lt;/h3&gt;
+&lt;p&gt;Meta 这一天发了五条，节奏罕见地密集：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Muse Realtime Voice 语音模型&lt;/strong&gt;（&lt;a href="https://siliconangle.com/2026/12/17/meta-launches-muse-realtime-voice-speech-model/"&gt;https://siliconangle.com/2026/12/17/meta-launches-muse-realtime-voice-speech-model/&lt;/a&gt;）：以语音指令为输入、直接生成语音回复，&lt;strong&gt;几百毫秒内开始响应&lt;/strong&gt;，主打&amp;quot;能接住快速追问&amp;quot;的实时场景。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Muse 上 Windows 桌面&lt;/strong&gt;（&lt;a href="https://x.com/Muse/status/2132871658432233952"&gt;https://x.com/Muse/status/2132871658432233952&lt;/a&gt;）：&amp;quot;你的桌面新住户&amp;quot;。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Muse 进 Meta AI 眼镜&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/16/muse-arrives-on-meta-ai-glasses-in-the-us/"&gt;https://techcrunch.com/2026/12/16/muse-arrives-on-meta-ai-glasses-in-the-us/&lt;/a&gt;）：美区上线，可访问 Muse 的连接应用与服务、跨设备续接对话、支持自定义唤醒词。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;对开发者开放语音能力&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/metas-muse-wants-to-be-the-voice-of-your-app/"&gt;https://techcrunch.com/2026/12/17/metas-muse-wants-to-be-the-voice-of-your-app/&lt;/a&gt;）：驱动 Muse 语音交互的同一个模型对开发者开放。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Muse 现在能生成图像和视频&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/16/metas-muse-can-now-make-images-and-videos-so-brace-for-holiday-ai-slop/"&gt;https://techcrunch.com/2026/12/16/metas-muse-can-now-make-images-and-videos-so-brace-for-holiday-ai-slop/&lt;/a&gt;）：TechCrunch 的标题带着明显的讽刺——&amp;quot;准备迎接节日 AI 垃圾&amp;quot;。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;解读：&lt;/strong&gt; 把语音、眼镜、桌面、生成能力塞进同一个品牌名，是在做 2026 年最稀缺的东西——&lt;strong&gt;助理的&amp;quot;人格连续性&amp;quot;&lt;/strong&gt;。WIRED 的评论文章（&lt;a href="https://www.wired.com/story/my-ai-agents-are-anticipating-my-needs-help/"&gt;https://www.wired.com/story/my-ai-agents-are-anticipating-my-needs-help/&lt;/a&gt;）说得很到位：agent 正在变得&amp;quot;可怕地聪明、极其能干、还很主动&amp;quot;，而&amp;quot;谁能控制它们&amp;quot;的比赛已经开始。Meta 用眼镜 + 桌面 + 语音抢的，正是这个控制权的入口。&lt;/p&gt;
+&lt;h3&gt;主题四：&amp;quot;决策模型&amp;quot;作为独立品类成立&lt;/h3&gt;
+&lt;p&gt;这是过去两周最被低估的结构性变化：&lt;strong&gt;不生成文本，只输出概率&lt;/strong&gt;的模型正在单独成军。&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Google Gemini Decision 2&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/16/google-gemini-decision-2-multimodal-decision-model/"&gt;https://www.marktechpost.com/2026/12/16/google-gemini-decision-2-multimodal-decision-model/&lt;/a&gt;）：多模态，返回概率而非文本，Artificial Analysis Decision Index &lt;strong&gt;79 分&lt;/strong&gt;，输入 $0.10/1M，输出免费。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;NVIDIA Nemotron 3.5 Decision&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/16/nvidia-nemotron-3-5-decision-open-8b-model/"&gt;https://www.marktechpost.com/2026/12/16/nvidia-nemotron-3-5-decision-open-8b-model/&lt;/a&gt;）：开源 8B，单次前向给每个选项打分，AA Decision Index 66 分。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Perplexity Guardian 1 Decider&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/16/perplexity-guardian-1-decider-security-detection-model/"&gt;https://www.marktechpost.com/2026/12/16/perplexity-guardian-1-decider-security-detection-model/&lt;/a&gt;）：把日志和 agent 会话在一个前向传播里打分，SecDetect 上 0.923 AUPRC，$0.02/1M 输入。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;TypeSafe AI Jev 1.16&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/17/typesafe-ai-jev-1-16-decision-model-long-term-support/"&gt;https://www.marktechpost.com/2026/12/17/typesafe-ai-jev-1-16-decision-model-long-term-support/&lt;/a&gt;）：承诺支持到 2028 年 12 月、HIPAA、美国境内端点，$0.021/1M 输入。&lt;/li&gt;
+&lt;li&gt;MarkTechPost 同时发了年度榜 &lt;em&gt;Best AI Decision Models in 2026: 10 Models Ranked&lt;/em&gt;（&lt;a href="https://www.marktechpost.com/2026/12/16/best-ai-decision-models/"&gt;https://www.marktechpost.com/2026/12/16/best-ai-decision-models/&lt;/a&gt;），把 GLiDE v1.3、SubQ Snap 1.3、Bison-1 等一起排了座次。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;为什么重要：&lt;/strong&gt; agent 的瓶颈从来不是&amp;quot;会不会写步骤&amp;quot;，而是&amp;quot;在每个分叉口选哪条&amp;quot;。用 8B 模型做一次前向分类，成本比调一次旗舰模型便宜两三个数量级，延迟也低。decision model 的成熟，等于把 agent 的&amp;quot;决策层&amp;quot;从昂贵的推理调用里剥离出来，交给了廉价专用模型——这是&amp;quot;agent 成本曲线&amp;quot;下移的真正来源，比再发一个大模型有意义得多。&lt;/p&gt;
+&lt;h3&gt;主题五：AI 与科学的分配问题——医生被 $500/小时请去&amp;quot;克隆自己&amp;quot;&lt;/h3&gt;
+&lt;p&gt;MIT Technology Review 在 12 月中旬连续两篇（&lt;a href="https://www.technologyreview.com/2026/12/14/1152751/doctors-are-getting-paid-500-an-hour-to-create-ai-clones-of-themselves/"&gt;https://www.technologyreview.com/2026/12/14/1152751/doctors-are-getting-paid-500-an-hour-to-create-ai-clones-of-themselves/&lt;/a&gt;，&lt;a href="https://www.technologyreview.com/2026/12/14/1152838/the-ai-clone-economy/"&gt;https://www.technologyreview.com/2026/12/14/1152838/the-ai-clone-economy/&lt;/a&gt;）：制药公司每年给医生数十亿美元做市场调研，现在一批创业公司押注&amp;quot;访谈医生的 AI 克隆&amp;quot;更便宜更快。作者采访了一位新泽西的肾脏科医生，形容那通电话&amp;quot;愉快但令人不安&amp;quot;。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;另一条链是&amp;quot;AI 来做发现&amp;quot;。&lt;/strong&gt; Anthropic 的 Claude Conjectures 之外，昨天 Google 的 &lt;strong&gt;Gemini Titanium&lt;/strong&gt;（&lt;a href="https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-titanium-frontier-cyber-defense/"&gt;https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-titanium-frontier-cyber-defense/&lt;/a&gt;）已把&amp;quot;发现零日漏洞&amp;quot;写进官方描述；而 MIT TR 的年度盘点 &lt;em&gt;These 10 charts show what changed in AI in 2026&lt;/em&gt;（&lt;a href="https://www.technologyreview.com/2026/12/17/1153367/charts-ai-2026/"&gt;https://www.technologyreview.com/2026/12/17/1153367/charts-ai-2026/&lt;/a&gt;）开篇就是：这一年 AI 被用来发动大规模网络攻击、解决数学里最难的问题，甚至改进自己——同时&amp;quot;AI 热潮继续把权力向少数国家和少数公司集中&amp;quot;。&lt;/p&gt;
+&lt;p&gt;MIT TR 那篇 &lt;em&gt;AI taught robots to think. Now they need to learn to move.&lt;/em&gt;（&lt;a href="https://www.technologyreview.com/2026/12/15/1152972/robots-learn-to-move/"&gt;https://www.technologyreview.com/2026/12/15/1152972/robots-learn-to-move/&lt;/a&gt;）补上了物理世界的短板：今天的机器人&amp;quot;擅长规划，但执行不稳定也不够快&amp;quot;，而&amp;quot;再多的语义理解、互联网数据和人类视频都解决不了这个问题，每个活儿都必须在机器人自己的身体上练&amp;quot;。这句话是对当下具身智能热最冷静的一句注解。&lt;/p&gt;
+&lt;h3&gt;主题六：Nvidia 风暴进入国会时间&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Lutnick 在参议院银行委员会作证&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/lutnick-testifies-on-megaspeed-delay-as-senators-ask-who-knew-what-and-when/"&gt;https://techcrunch.com/2026/12/17/lutnick-testifies-on-megaspeed-delay-as-senators-ask-who-knew-what-and-when/&lt;/a&gt;）：议员追问为什么商务部在四个机构都建议拉黑 Megaspeed 的情况下仍拖延。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Lutnick 背书黄仁勋&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/lutnick-stands-by-embattled-nvidia-ceo-jensen-huang/"&gt;https://techcrunch.com/2026/12/17/lutnick-stands-by-embattled-nvidia-ceo-jensen-huang/&lt;/a&gt;）：称不知道黄仁勋有任何危害国家安全之处，一位议员当场说&amp;quot;你意识到这有多荒谬吗&amp;quot;。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&amp;quot;变砖&amp;quot;提案&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/lutnick-says-he-will-require-tech-to-brick-chips-and-gpus-smuggled-into-china/"&gt;https://techcrunch.com/2026/12/17/lutnick-says-he-will-require-tech-to-brick-chips-and-gpus-smuggled-into-china/&lt;/a&gt;）：要求芯片厂商在出口管制芯片里加软件机制，一旦流入禁止地区就使其不可用。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;董事会明年将被公开质询&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/nvidias-board-told-to-testify-publicly-about-chip-smuggling-next-year/"&gt;https://techcrunch.com/2026/12/17/nvidias-board-told-to-testify-publicly-about-chip-smuggling-next-year/&lt;/a&gt;）；TechCrunch 维护的丑闻时间线（&lt;a href="https://techcrunch.com/2026/12/16/nvidia-ceo-jensen-huangs-affair-with-alleged-chinese-spy-a-timeline/"&gt;https://techcrunch.com/2026/12/16/nvidia-ceo-jensen-huangs-affair-with-alleged-chinese-spy-a-timeline/&lt;/a&gt;）记录了黄&amp;quot;辞职后又被复职&amp;quot;的全过程。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;中国侧的痛感&lt;/strong&gt;：纽约时报 &lt;em&gt;Cut Off From Nvidia, China&amp;#x27;s A.I. Companies Fear Becoming &amp;#x27;Cannon Fodder&amp;#x27;&lt;/em&gt;（&lt;a href="https://www.nytimes.com/2026/12/16/business/china-nvidia-ai-chips.html"&gt;https://www.nytimes.com/2026/12/16/business/china-nvidia-ai-chips.html&lt;/a&gt;）写道，国产芯片设计与制造的不足让企业人士对新的美国出口限制充满无力感；GitHub Trending 上 &lt;code&gt;vllm-project/vllm-ascend&lt;/code&gt;（&lt;a href="https://github.com/vllm-project/vllm-ascend"&gt;https://github.com/vllm-project/vllm-ascend&lt;/a&gt;）当天在榜，也是同一个叙事的脚注——华为昇腾的 vLLM 插件刚发 v0.30.0.post2。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;AI Business 早前的判断&lt;/strong&gt;（&lt;a href="https://aibusiness.com/data-centers/jensen-huang-s-ouster-exposes-ai-doubts"&gt;https://aibusiness.com/data-centers/jensen-huang-s-ouster-exposes-ai-doubts&lt;/a&gt;）：公司层面大概率伤不到 GPU 巨头，但暴露了企业客户&amp;quot;AI 投入回报不明&amp;quot;时的焦虑。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;判断：&lt;/strong&gt; 这一轮的技术后果会比对 CEO 的追责更持久。&amp;quot;可熔断的芯片&amp;quot;如果真成为标准，等于把出口管制的执行权从海关前移到硅片——这是半导体史上没有过的机制。&lt;/p&gt;
+&lt;h3&gt;主题七：安全周报——在野利用、静默泄露与立法失误&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Keycloak 9.6 分 CVE 正在被利用&lt;/strong&gt;（&lt;a href="https://nvd.nist.gov/vuln/detail/cve-2026-127227"&gt;https://nvd.nist.gov/vuln/detail/cve-2026-127227&lt;/a&gt;，HN 88 分）：RedHat 身份认证组件的在野利用，企业侧需要立刻排查暴露面。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;1Password 自动填充泄露姓名、邮箱和部分卡号&lt;/strong&gt;（&lt;a href="https://www.terra.security/blog/1leak-1password-leak"&gt;https://www.terra.security/blog/1leak-1password-leak&lt;/a&gt;，HN 187 分 / 94 条评论）：Terra Security 的披露，属于&amp;quot;密码管理器自己成为信任缺口&amp;quot;的典型。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;PHP 命令注入 CVE-2026-128988&lt;/strong&gt;（&lt;a href="https://github.com/php/php-src/security/advisories/GHSA-8w5p-3fr7-83xp"&gt;https://github.com/php/php-src/security/advisories/GHSA-8w5p-3fr7-83xp&lt;/a&gt;，HN 204 分）：&lt;code&gt;shell&lt;/code&gt; 转义在遗留字符集下的绕过——老系统的长尾风险。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;加拿大 C-22 通过&lt;/strong&gt;（&lt;a href="https://openmedia.org/press/item/bill-c-22s-passage-is-a-generational-mistake"&gt;https://openmedia.org/press/item/bill-c-22s-passage-is-a-generational-mistake&lt;/a&gt;，HN &lt;strong&gt;1073 分 / 290 条评论&lt;/strong&gt;，当日最高）：OpenMedia 称其为&amp;quot;一代人的错误&amp;quot;；相关串流显示有公司正在考虑离开加拿大（&lt;a href="https://news.ycombinator.com/item?id=50926931"&gt;https://news.ycombinator.com/item?id=50926931&lt;/a&gt;）。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Magnolia：欧洲运营的免费后量子 CA&lt;/strong&gt;（&lt;a href="https://blog.magnolia-ca.eu/hello/"&gt;https://blog.magnolia-ca.eu/hello/&lt;/a&gt;）：在后量子迁移压力下，一个非营利 CA 试图成为默认选项。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Anthropic 的可疑招募操作报告&lt;/strong&gt;（&lt;a href="https://www.anthropic.com/news/disrupting-deceptive-recruitment-russia"&gt;https://www.anthropic.com/news/disrupting-deceptive-recruitment-russia&lt;/a&gt;）：Claude 被用于诱骗外国人赴俄参战；Ars 的报道（&lt;a href="https://arstechnica.com/ai/2026/12/russia-used-anthropic-openai-and-meta-tools-to-recruit-foreigners-for-putins-war/"&gt;https://arstechnica.com/ai/2026/12/russia-used-anthropic-openai-and-meta-tools-to-recruit-foreigners-for-putins-war/&lt;/a&gt;）指出多家美国厂商的工具都被牵连。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Google 的 10 亿美元和解&lt;/strong&gt;（&lt;a href="https://arstechnica.com/tech-policy/2026/12/google-will-pay-1b-ftc-settlement-let-kids-opt-out-of-ai-in-schools/"&gt;https://arstechnica.com/tech-policy/2026/12/google-will-pay-1b-ftc-settlement-let-kids-opt-out-of-ai-in-schools/&lt;/a&gt;，&lt;a href="https://siliconangle.com/2026/12/16/google-settles-with-ftc-for-1b-allowing-students-to-turn-off-ai-mode-in-schools/"&gt;https://siliconangle.com/2026/12/16/google-settles-with-ftc-for-1b-allowing-students-to-turn-off-ai-mode-in-schools/&lt;/a&gt;）：FTC 换算的结果是&amp;quot;学校可以关掉 AI 模式&amp;quot;——产品默认值第一次被当作监管对象。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;hr&gt;
+&lt;h2&gt;📬 Newsletter 精选&lt;/h2&gt;
+&lt;p&gt;&lt;strong&gt;1. Ben&amp;#x27;s Bites — &amp;quot;Computers and feet&amp;quot;&lt;/strong&gt;（&lt;a href="https://www.bensbites.com/p/computers-and-feet"&gt;https://www.bensbites.com/p/computers-and-feet&lt;/a&gt;，12 月 15 日）
+Ben Thompson 风格的&amp;quot;这玩意儿还能是什么&amp;quot;一击。文章从&amp;quot;脚&amp;quot;这个古老的交互硬件谈起，问一个被所有人跳过的前提：我们说&amp;quot;计算机&amp;quot;时，脑子里默认是键盘 + 屏幕，但 2026 年的形态已经散成了眼镜、耳机、机器人、机械手。&lt;strong&gt;观点：&lt;/strong&gt;当交互硬件重新发散，所有&amp;quot;软件产品&amp;quot;的设计假设都要重写。同一系列的 &lt;em&gt;AI debates debunked&lt;/em&gt;（&lt;a href="https://www.bensbites.com/p/ai-debates-debunked"&gt;https://www.bensbites.com/p/ai-debates-debunked&lt;/a&gt;）是给过年回家被亲戚拷问 AI 的人准备的话术包，很实用。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;2. Jim Nielsen&amp;#x27;s Notes — &amp;quot;An Outsider at re:Invent&amp;quot;&lt;/strong&gt;（&lt;a href="https://notes.jim-nielsen.com/n/2026-12-17-1006/"&gt;https://notes.jim-nielsen.com/n/2026-12-17-1006/&lt;/a&gt;，12 月 17 日）
+Jim 摘录 Chris Coyier 逛 AWS re:Invent 展台的感受：&amp;quot;有太多展台我完全看不懂——而我是一个靠技术吃饭的人。&amp;quot;Coyier 的结论是最早那句老话的现代版：&lt;strong&gt;把技术讲明白，和把技术做出来一样重要&lt;/strong&gt;（&amp;quot;motivated explanations&amp;quot;）。Jim 在 12 月 15 日的另一条（&lt;a href="https://blog.jim-nielsen.com/2026/motivated-explanations/"&gt;https://blog.jim-nielsen.com/2026/motivated-explanations/&lt;/a&gt;）明确把它接到数学、接到软件工程：&amp;quot;一个好的软件工程师的工作，远不止写代码（或者让 LLM 去写）。&amp;quot;这条和 Anthropic 的&amp;quot;人类做验证&amp;quot;、和 Ben 的&amp;quot;硬件发散&amp;quot;是同一个主题的三个切面。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;3. Poche explore — 一个 Agent 的原生客户端（Moonstone）&lt;/strong&gt;（&lt;a href="https://moonstone.chat/"&gt;https://moonstone.chat/&lt;/a&gt;，12 月 17 日；来源 &lt;a href="https://poche.app/explore/rss"&gt;https://poche.app/explore/rss&lt;/a&gt;）
+Poche 当日最值得注意的一条：&lt;strong&gt;Moonstone，给 OpenClaw / Hermes agent 用的原生 App&lt;/strong&gt;（iPhone / iPad / Mac），&amp;quot;每个任务一个会话、过程实时可见、审批只需一次点击&amp;quot;。同页还有两条：Cloudflare 的 &lt;strong&gt;Artifacts SDK&lt;/strong&gt;（&lt;a href="https://artifacts.cloudflare.app/"&gt;https://artifacts.cloudflare.app/&lt;/a&gt;）——把 Git 塞进自己产品里，附赠一个开箱即用的 React 仓库浏览器；以及 &lt;strong&gt;openpilot 1.0&lt;/strong&gt;（&lt;a href="https://blog.comma.ai/openpilot1.0/"&gt;https://blog.comma.ai/openpilot1.0/&lt;/a&gt;），十年后 steering / gas / brake 终于全部交给一个端到端驾驶模型。Poche 的取向很清晰：&lt;strong&gt;agent 的&amp;quot;客户端形态&amp;quot;是 2026 年末的新战场&lt;/strong&gt;。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;4. DEX 周刊 #375 — &amp;quot;Juice-1&amp;quot;&lt;/strong&gt;（&lt;a href="https://quaily.com/dingyi/p/375"&gt;https://quaily.com/dingyi/p/375&lt;/a&gt;，12 月 9 日；来源 &lt;a href="https://quaily.com/dingyi/feed/atom"&gt;https://quaily.com/dingyi/feed/atom&lt;/a&gt;）
+丁一这一期的主题是 Juice-1：号称&amp;quot;第一个为设计而生的模型&amp;quot;，因为&amp;quot;大多数 LLM 把设计当逻辑问题，结果看起来都一样&amp;quot;。这正好和 OpenRouter 上线的 design benchmark 互相印证（&lt;a href="https://openrouter.ai/benchmarks/media/design"&gt;https://openrouter.ai/benchmarks/media/design&lt;/a&gt;）。DEX 的另一条线是 UI 工具链：同一批收录里能看到 Sketch 团队的新产品、Framer 3.0、Figma Motion 的长期追踪——&lt;strong&gt;设计工具正在从&amp;quot;画布&amp;quot;转向&amp;quot;生成 + 约束&amp;quot;&lt;/strong&gt;。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;5. Dense Discovery #419 — &amp;quot;Best read unsummarised&amp;quot;&lt;/strong&gt;（&lt;a href="https://www.densediscovery.com/issues/419/"&gt;https://www.densediscovery.com/issues/419/&lt;/a&gt;，12 月 14 日）
+标题本身就是一个立场：&lt;strong&gt;最好的东西，是不被摘要的&lt;/strong&gt;。在 agent 能一键总结一切的时刻，DD 偏要你完整读完。这个月的其他标题连起来读是一份 2026 年末的文化诊断：&lt;em&gt;Blame it on the rectangle&lt;/em&gt;（#418，&lt;a href="https://www.densediscovery.com/issues/418/"&gt;https://www.densediscovery.com/issues/418/&lt;/a&gt;）、&lt;em&gt;Here comes the corporate pivot&lt;/em&gt;（#417，&lt;a href="https://www.densediscovery.com/issues/417/"&gt;https://www.densediscovery.com/issues/417/&lt;/a&gt;）、&lt;em&gt;Adrift in a world of options&lt;/em&gt;（#416）。&lt;strong&gt;一句话：科技媒体在讨论能力，设计/文化媒体在讨论&amp;quot;能力过剩之后剩下什么&amp;quot;。&lt;/strong&gt;&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🌐 开源社区动态&lt;/h2&gt;
+&lt;h3&gt;GitHub Trending Top 8&lt;/h3&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;#&lt;/th&gt;
+&lt;th&gt;项目&lt;/th&gt;
+&lt;th&gt;一句话&lt;/th&gt;
+&lt;th&gt;链接&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;1&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;openai/plugins&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;OpenAI 官方的 Codex 插件集：&lt;code&gt;plugin.json&lt;/code&gt; 清单 + skills/commands/hooks/mcp，另带 &lt;code&gt;.agents/plugins/marketplace.json&lt;/code&gt; 市场&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://github.com/openai/plugins"&gt;https://github.com/openai/plugins&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;2&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;heygen-com/hyperframes&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;开源 AI 视频编辑器，&lt;strong&gt;写 HTML 渲染 MP4&lt;/strong&gt;，为 agent 而建（Claude Code / Codex 可直接驱动）&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://github.com/heygen-com/hyperframes"&gt;https://github.com/heygen-com/hyperframes&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;3&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;danieldaeschle/rusty-teams&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;Rust 写的原生 Microsoft Teams 客户端，Win/Linux/macOS 三端&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://github.com/danieldaeschle/rusty-teams"&gt;https://github.com/danieldaeschle/rusty-teams&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;4&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;shanraisshan/claude-code-best-practice&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;&amp;quot;从 vibe coding 到 agentic engineering&amp;quot;：subagents/commands/skills/hooks 的实战目录&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://github.com/shanraisshan/claude-code-best-practice"&gt;https://github.com/shanraisshan/claude-code-best-practice&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;5&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;mattpocock/skills&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;&amp;quot;给真正工程师的 skills&amp;quot;：小而可组合、不接管流程、任何模型可用&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://github.com/mattpocock/skills"&gt;https://github.com/mattpocock/skills&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;6&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;Zaneris/passenger&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;Avalonia 写的跨平台 C#/.NET IDE：Roslyn 编辑器、自带调试器、Hot Reload、profiler、&lt;strong&gt;还带 MCP server&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://github.com/Zaneris/passenger"&gt;https://github.com/Zaneris/passenger&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;7&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;horizon-rust/horizon&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;Minecraft 26.3 用 Rust 从零重写，可开原版存档与服务器&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://github.com/horizon-rust/horizon"&gt;https://github.com/horizon-rust/horizon&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;8&lt;/td&gt;
+&lt;td&gt;&lt;strong&gt;BitterSecurity/Decepticon&lt;/strong&gt;&lt;/td&gt;
+&lt;td&gt;自主红队（red team）agent，正整体迁往 Rust，附桌面端&lt;/td&gt;
+&lt;td&gt;&lt;a href="https://github.com/BitterSecurity/Decepticon"&gt;https://github.com/BitterSecurity/Decepticon&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;&lt;strong&gt;上榜趋势：&lt;/strong&gt; ① &amp;quot;给 agent 用的基础设施&amp;quot;占了三席（plugins、hyperframes、passenger 的 MCP）；② &amp;quot;用 Rust 重写一切&amp;quot;继续（Teams 客户端、Minecraft、红队工具）；③ &lt;code&gt;skills&lt;/code&gt; 仓库开始成体系——mattpocock 那句&amp;quot;GSD、BMAD、Spec-Kit 想替你掌控流程，代价是夺走控制权&amp;quot;是对当下方法论热的一盆冷水。另有 &lt;code&gt;vllm-ascend&lt;/code&gt;（&lt;a href="https://github.com/vllm-project/vllm-ascend"&gt;https://github.com/vllm-project/vllm-ascend&lt;/a&gt;）与 &lt;code&gt;aquasecurity/trivy&lt;/code&gt;（&lt;a href="https://github.com/aquasecurity/trivy"&gt;https://github.com/aquasecurity/trivy&lt;/a&gt;）、&lt;code&gt;gofiber/fiber&lt;/code&gt;（&lt;a href="https://github.com/gofiber/fiber"&gt;https://github.com/gofiber/fiber&lt;/a&gt;，注意：&lt;strong&gt;Fiber 现在要求 Go 1.26+&lt;/strong&gt;）在榜。&lt;/p&gt;
+&lt;h3&gt;Hacker News 热门 Top 5&lt;/h3&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;Bill C-22 的通过是&amp;quot;一代人的错误&amp;quot;&lt;/strong&gt; — 1073 分 / 290 评论（&lt;a href="https://openmedia.org/press/item/bill-c-22s-passage-is-a-generational-mistake"&gt;https://openmedia.org/press/item/bill-c-22s-passage-is-a-generational-mistake&lt;/a&gt;）。加拿大隐私立法，连串流里出现&amp;quot;公司正在离开加拿大&amp;quot;。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Goodbye Electron: 原生桌面与 Web on Rune&lt;/strong&gt; — 713 分 / 396 评论（&lt;a href="https://opencode.ai/changelog/v2.6.0"&gt;https://opencode.ai/changelog/v2.6.0&lt;/a&gt;）。一个 2.6.0 的 changelog 能冲到 713 分，说明&amp;quot;不要 Electron&amp;quot;仍然是开发者最强烈的集体情绪。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Tell HN: Opus 5.5 的安全策略在问华为 GPU / 本地模型时触发&lt;/strong&gt; — 654 分 / 308 评论（&lt;a href="https://news.ycombinator.com/item?id=50933107"&gt;https://news.ycombinator.com/item?id=50933107&lt;/a&gt;）。用户只是问 Atlas 300i 的驱动和速度，被系统标成 &amp;quot;Frontier AI&amp;quot; 并转接。&lt;strong&gt;这可能是本年度最生动的&amp;quot;过度拒答&amp;quot;样本。&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Mistral 5 Nano and Flash&lt;/strong&gt; — 583 分 / 187 评论（&lt;a href="https://mistral.ai/news/mistral-5/"&gt;https://mistral.ai/news/mistral-5/&lt;/a&gt;）。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Claude Conjectures&lt;/strong&gt; — 379 分 / 213 评论（&lt;a href="https://www.anthropic.com/conjectures"&gt;https://www.anthropic.com/conjectures&lt;/a&gt;）。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;&lt;em&gt;其他值得点开：&lt;/em&gt;PHP 命令注入 CVE（204 分）、1Password 自动填充泄露（187 分）、USB LiDAR（154 分，&lt;a href="https://github.com/RemiFM/USB-LiDAR-VL53L9"&gt;https://github.com/RemiFM/USB-LiDAR-VL53L9&lt;/a&gt;）、Go 1.28 RC（127 分，&lt;a href="https://go.dev/doc/go1.28"&gt;https://go.dev/doc/go1.28&lt;/a&gt;）、Apple IIe ROM 的 MIT 许可洁净室重实现（&lt;a href="https://openii.gs/"&gt;https://openii.gs/&lt;/a&gt;，作者说&amp;quot;只花了大约一周&amp;quot;）。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🤖 LLM 动态速递&lt;/h2&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;Perplexity Hydra 1 Flash：321B 开源权重研究模型&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/17/perplexity-releases-hydra-1-flash-a-321b-open-weight-research-model/"&gt;https://www.marktechpost.com/2026/12/17/perplexity-releases-hydra-1-flash-a-321b-open-weight-research-model/&lt;/a&gt;）。288 专家激活 8 个、1M 上下文，可单打也可&amp;quot;同一套权重组 agent 团队&amp;quot;；Vals AI 测出法律研究任务 &lt;strong&gt;$0.09/次&lt;/strong&gt;。Perplexity 同时被曝由 Nvidia 投资、估值 &lt;strong&gt;$350 亿&lt;/strong&gt;（&lt;a href="https://siliconangle.com/2026/12/14/perplexity-ai-reveals-nvidia-backed-it-with-fresh-funding-at-a-cool-35b-valuation/"&gt;https://siliconangle.com/2026/12/14/perplexity-ai-reveals-nvidia-backed-it-with-fresh-funding-at-a-cool-35b-valuation/&lt;/a&gt;）。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Google Gemini Decision 2&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/16/google-gemini-decision-2-multimodal-decision-model/"&gt;https://www.marktechpost.com/2026/12/16/google-gemini-decision-2-multimodal-decision-model/&lt;/a&gt;）：多模态决策模型，AA Decision Index 79，输出免费。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;NVIDIA Nemotron 3.5 Decision&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/16/nvidia-nemotron-3-5-decision-open-8b-model/"&gt;https://www.marktechpost.com/2026/12/16/nvidia-nemotron-3-5-decision-open-8b-model/&lt;/a&gt;）：开源 8B，66 分，专供 agent 规划节点。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Perplexity Guardian 1 Decider&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/16/perplexity-guardian-1-decider-security-detection-model/"&gt;https://www.marktechpost.com/2026/12/16/perplexity-guardian-1-decider-security-detection-model/&lt;/a&gt;）：安全检测专用，单次前向打分。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;TypeSafe AI Jev 1.16&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/17/typesafe-ai-jev-1-16-decision-model-long-term-support/"&gt;https://www.marktechpost.com/2026/12/17/typesafe-ai-jev-1-16-decision-model-long-term-support/&lt;/a&gt;）：24 个月 LTS 承诺 + HIPAA + 美境内端点，$0.021/1M。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Base Labs Nibbling&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/15/base-labs-nibbling-inkling-2-small-post-trained-model/"&gt;https://www.marktechpost.com/2026/12/15/base-labs-nibbling-inkling-2-small-post-trained-model/&lt;/a&gt;）：基于 Thinking Machines 的 Inkling 2 Small 后训练，15 个未见 benchmark 上 44.5 vs 45.0，但&lt;strong&gt;输出 token 少 35%&lt;/strong&gt;，权重非商用。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Genmo Mochi 2&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/15/genmo-mochi-2-world-model-robot-control/"&gt;https://www.marktechpost.com/2026/12/15/genmo-mochi-2-world-model-robot-control/&lt;/a&gt;）：45B 世界模型，零样本控制机器人，MolmoSpaces 59.6%，单张 B200 上实时流水线控制。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Alibaba OpenGuardrail&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/15/alibaba-openguardrail-ai-agent-guardrails/"&gt;https://www.marktechpost.com/2026/12/15/alibaba-openguardrail-ai-agent-guardrails/&lt;/a&gt;）：开源&amp;quot;证据闸门&amp;quot;，把 agent 提交的证据转成 ALLOW/DENY，拦 MCP 工具调用与生产变更；仍是 alpha、无公开 benchmark。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Mistral 5 Nano / Flash&lt;/strong&gt;（&lt;a href="https://mistral.ai/news/mistral-5/"&gt;https://mistral.ai/news/mistral-5/&lt;/a&gt;）：见核心主题一。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Google Lyria 4&lt;/strong&gt;（&lt;a href="https://www.marktechpost.com/2026/12/16/google-lyria-4-music-model-stem-editing/"&gt;https://www.marktechpost.com/2026/12/16/google-lyria-4-music-model-stem-editing/&lt;/a&gt;）：可编辑段落/分轨/歌词而不重生成，最长 5 分钟，API $0.10/次。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Meta Muse Realtime Voice&lt;/strong&gt;（&lt;a href="https://siliconangle.com/2026/12/17/meta-launches-muse-realtime-voice-speech-model/"&gt;https://siliconangle.com/2026/12/17/meta-launches-muse-realtime-voice-speech-model/&lt;/a&gt;）：数百毫秒起播的语音对话模型，并开放给开发者。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Claude 语音任务与邮件&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/claude-will-now-let-you-trigger-tasks-and-write-emails-by-voice/"&gt;https://techcrunch.com/2026/12/17/claude-will-now-let-you-trigger-tasks-and-write-emails-by-voice/&lt;/a&gt;）：语音触发任务、口述成邮件，另支持跨语言对话实时翻译。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Lovable 支持原生 iOS / Android&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/lovable-now-lets-you-vibe-code-native-ios-and-android-apps/"&gt;https://techcrunch.com/2026/12/17/lovable-now-lets-you-vibe-code-native-ios-and-android-apps/&lt;/a&gt;）：从 web 扩张到&amp;quot;一句话出可提交到 App Store / Play 的原生应用&amp;quot;。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Pocket 卖出 60 万台设备&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/pocket-says-it-has-sold-600k-devices-as-it-preps-to-launch-an-agent-for-work-automation/"&gt;https://techcrunch.com/2026/12/17/pocket-says-it-has-sold-600k-devices-as-it-preps-to-launch-an-agent-for-work-automation/&lt;/a&gt;）：年化收入 2 亿美元（年初 1 亿），软件占 30-40%，正筹备用 agent 做工作自动化。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Hugging Face 三连&lt;/strong&gt;：&lt;strong&gt;tokenizers v1.0.0&lt;/strong&gt;（&amp;quot;更快、更正确、处处可用&amp;quot;，&lt;a href="https://huggingface.co/blog/tokenizers-v1-release"&gt;https://huggingface.co/blog/tokenizers-v1-release&lt;/a&gt;）、&lt;strong&gt;Diffusers.js&lt;/strong&gt;（浏览器里本地跑图像/视频/音乐生成，&lt;a href="https://huggingface.co/blog/diffusersjs"&gt;https://huggingface.co/blog/diffusersjs&lt;/a&gt;）、&lt;strong&gt;Phonon 缩小版&lt;/strong&gt;（12MB→22MB 的开源 TTS 系列，&lt;a href="https://huggingface.co/blog/phonon-small"&gt;https://huggingface.co/blog/phonon-small&lt;/a&gt;）。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;hr&gt;
+&lt;h2&gt;💰 投融资快报&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Cyera：10 亿美元，估值 200 亿&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/16/cyera-a-cybersecurity-startup-focused-on-agent-safety-raises-1b/"&gt;https://techcrunch.com/2026/12/16/cyera-a-cybersecurity-startup-focused-on-agent-safety-raises-1b/&lt;/a&gt;）。卖的是&amp;quot;监控与审批 agent 行为&amp;quot;的平台。在&amp;quot;AI 攻击 AI&amp;quot;的一年里，agent 安全是最硬的赛道。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Goodfire：2 亿美元 C 轮&lt;/strong&gt;（&lt;a href="https://siliconangle.com/2026/12/15/goodfire-bags-200m-in-funding-to-help-frontier-labs-understand-their-ai-models-behavior/"&gt;https://siliconangle.com/2026/12/15/goodfire-bags-200m-in-funding-to-help-frontier-labs-understand-their-ai-models-behavior/&lt;/a&gt;）。NEA 领投，做&amp;quot;把模型行为逆向工程出来&amp;quot;的可解释性工具——买家是前沿实验室自己。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;All Purpose：1.8 亿美元，估值超 10 亿&lt;/strong&gt;（&lt;a href="https://siliconangle.com/2026/12/15/ai-agent-swarm-startup-all-purpose-raises-180m-from-prominent-investors/"&gt;https://siliconangle.com/2026/12/15/ai-agent-swarm-startup-all-purpose-raises-180m-from-prominent-investors/&lt;/a&gt;）。agent swarm（群体协作）方向，NEA 领投 A 轮，投资方含 Mozilla Ventures、Databricks。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;SuperDial：3,850 万美元 B 轮&lt;/strong&gt;（&lt;a href="https://siliconangle.com/2026/12/16/superdial-bags-38-5m-in-funding-to-automate-communications-between-healthcare-providers-and-insurers/"&gt;https://siliconangle.com/2026/12/16/superdial-bags-38-5m-in-funding-to-automate-communications-between-healthcare-providers-and-insurers/&lt;/a&gt;）。自动化&amp;quot;医院 ↔ 保险公司&amp;quot;的通讯流程——美国医疗行政成本大概是当前 agent 落地最肥的一块。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Koyal：335 万美元种子&lt;/strong&gt;（&lt;a href="https://siliconangle.com/2026/12/16/ai-filmmaking-startup-koyal-bags-3-35m-in-seed-funding-to-turn-scripts-into-feature-length-films/"&gt;https://siliconangle.com/2026/12/16/ai-filmmaking-startup-koyal-bags-3-35m-in-seed-funding-to-turn-scripts-into-feature-length-films/&lt;/a&gt;）。把剧本变成&amp;quot;长片&amp;quot;的 AI 电影公司；同期 &lt;strong&gt;Higgsfield&lt;/strong&gt; 的快速增长复盘（&lt;a href="https://techcrunch.com/2026/12/16/how-higgsfield-built-a-fast-growing-business-around-ai-video/"&gt;https://techcrunch.com/2026/12/16/how-higgsfield-built-a-fast-growing-business-around-ai-video/&lt;/a&gt;）说明 AI 视频的商业化已经跑出收入曲线。&lt;/li&gt;
+&lt;li&gt;&lt;em&gt;小额但有意思：&lt;/em&gt; &lt;strong&gt;Freebuff&lt;/strong&gt; 拿到 1,330 万美元&amp;quot;续命&amp;quot;（&lt;a href="https://siliconangle.com/2026/12/15/after-almost-folding-freebuff-gets-a-second-lease-on-life-with-13-3m-in-funding/"&gt;https://siliconangle.com/2026/12/15/after-almost-folding-freebuff-gets-a-second-lease-on-life-with-13-3m-in-funding/&lt;/a&gt;）——它 bake 的是&amp;quot;给没钱的人也能用上顶级 coding agent&amp;quot;的订阅反代；&lt;strong&gt;Aesona&lt;/strong&gt; 620 万（&lt;a href="https://siliconangle.com/2026/12/15/ai-startup-aesona-raises-6-2m-to-try-and-prevent-a-world-where-disagreement-doesnt-exist/"&gt;https://siliconangle.com/2026/12/15/ai-startup-aesona-raises-6-2m-to-try-and-prevent-a-world-where-disagreement-doesnt-exist/&lt;/a&gt;），创始人 Ian Huang 说 AI 最大的问题是&amp;quot;压平人类思维的多样性&amp;quot;；&lt;strong&gt;Minoic&lt;/strong&gt; 590 万（工业厂房自主运营）、&lt;strong&gt;Solid&lt;/strong&gt; 600 万（端到端业务 agent）。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;趋势：&lt;/strong&gt; 本周的钱明显从&amp;quot;模型公司&amp;quot;流向&lt;strong&gt;&amp;quot;围绕模型的 Dig&amp;quot;&lt;/strong&gt;——agent 安全（Cyera）、可解释性（Goodfire）、agent 群体（All Purpose）、垂直行政流程（SuperDial）。这是典型的&amp;quot;铲子阶段&amp;quot;：淘金者还在，但铲子的毛利更确定。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;🛠️ 开发者工具更新&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;GitHub Agent Host Protocol（AHP）&lt;/strong&gt;（&lt;a href="https://www.infoq.com/news/2026/12/github-agent-host-protocol/"&gt;https://www.infoq.com/news/2026/12/github-agent-host-protocol/&lt;/a&gt;）：开放协议，让 agent 会话在编辑器、手机、云端之间续接；用 URI 标识通道、reducer 做状态同步、能&amp;quot;纠正被中断的动作&amp;quot;，已有 TypeScript 与 Rust 实现。&lt;strong&gt;这可能是&amp;quot;session 不再属于某个客户端&amp;quot;的开端。&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;opencode Rune：彻底摆脱 Electron&lt;/strong&gt;（&lt;a href="https://opencode.ai/changelog/v2.6.0"&gt;https://opencode.ai/changelog/v2.6.0&lt;/a&gt;，HN 713 分）：原生桌面 + Web，一个 changelog 冲上热榜第一梯队。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Mojo v1.3.0&lt;/strong&gt;（&lt;a href="https://mojolang.org/releases/v1.3.0/"&gt;https://mojolang.org/releases/v1.3.0/&lt;/a&gt;）与 &lt;strong&gt;Go 1.28 RC&lt;/strong&gt;（&lt;a href="https://go.dev/doc/go1.28"&gt;https://go.dev/doc/go1.28&lt;/a&gt;，HN 127 分）同日上榜；WebKit 也发布了 &lt;strong&gt;Safari 27.3 的 WebKit 特性&lt;/strong&gt;（&lt;a href="https://webkit.org/blog/18661/webkit-features-for-safari-27-3/"&gt;https://webkit.org/blog/18661/webkit-features-for-safari-27-3/&lt;/a&gt;）。三大平台在同一天集中更新，是本周工具链最热闹的一天。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Infinity Ignition：通用模型编译器&lt;/strong&gt;（&lt;a href="https://siliconangle.com/2026/12/17/infinity-announces-ignition-a-universal-model-compiler-for-any-ai-chip/"&gt;https://siliconangle.com/2026/12/17/infinity-announces-ignition-a-universal-model-compiler-for-any-ai-chip/&lt;/a&gt;）：宣称能把任意 Hugging Face 模型编译到九种芯片上跑得&amp;quot;准确且高效&amp;quot;，含 d-Matrix Corsair。如果成立，硬件碎片化这道墙会矮一截。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Anthropic 呼吁&amp;quot;拆掉 agent harness 的脚手架&amp;quot;&lt;/strong&gt;（&lt;a href="https://www.infoq.com/news/2026/12/anthropic-agent-harnesses/"&gt;https://www.infoq.com/news/2026/12/anthropic-agent-harnesses/&lt;/a&gt;）：新模型已能自查、能处理长任务，旧的 prompt 结构反而在涨成本；官方给出 prompt-audit / harness-audit 命令。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;InfoQ 三篇工程干货&lt;/strong&gt;：&lt;em&gt;Building Privacy-Aware MCP Servers: An Engineering Runbook&lt;/em&gt;（&lt;a href="https://www.infoq.com/articles/privacy-aware-mcp-servers-runbook/"&gt;https://www.infoq.com/articles/privacy-aware-mcp-servers-runbook/&lt;/a&gt;，六阶段：分类 → 目的限定工具 → 响应 schema 与限流 → 模型边界控制 → 审计日志 → CI 金丝雀）；&lt;strong&gt;AWS 开源 Agent Tokenomics Framework&lt;/strong&gt;（&lt;a href="https://www.infoq.com/news/2026/12/aws-tokenomics-agent/"&gt;https://www.infoq.com/news/2026/12/aws-tokenomics-agent/&lt;/a&gt;，控制多 agent 应用的 token 成本）；&lt;strong&gt;Uber 如何测试&amp;quot;一个 skill 到底有没有用&amp;quot;&lt;/strong&gt;（&lt;a href="https://www.infoq.com/news/2026/12/uber-agent-skills/"&gt;https://www.infoq.com/news/2026/12/uber-agent-skills/&lt;/a&gt;，同 prompt 加/不加 skill 的盲测，再逐条删减看哪句还在起作用）。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;PayPal MCP Gateway：3.6M 次工具调用 / 近 200 个 server / 3,318 个工具&lt;/strong&gt;（&lt;a href="https://www.infoq.com/news/2026/12/paypal-mcp-gateway-tool/"&gt;https://www.infoq.com/news/2026/12/paypal-mcp-gateway-tool/&lt;/a&gt;）：靠语义搜索压缩暴露给模型的工具定义——这是&amp;quot;工具爆炸&amp;quot;之后的必然形态。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Cloudflare Search for Agents&lt;/strong&gt;（&lt;a href="https://www.infoq.com/news/2026/12/cloudflare-search-for-agents/"&gt;https://www.infoq.com/news/2026/12/cloudflare-search-for-agents/&lt;/a&gt;）：网站在自己域下暴露 &lt;code&gt;/.well-known/search&lt;/code&gt;，直接返回 Markdown 段落，支持新的 HTTP QUERY 方法——&lt;strong&gt;把&amp;quot;爬虫&amp;quot;换成&amp;quot;查询接口&amp;quot;，是给 agent 时代重画 robots.txt 的一次尝试。&lt;/strong&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Hugging Face Container Repos&lt;/strong&gt;（&lt;a href="https://www.infoq.com/news/2026/12/huggingface-container-repos/"&gt;https://www.infoq.com/news/2026/12/huggingface-container-repos/&lt;/a&gt;）：&lt;code&gt;cr.hf.co&lt;/code&gt;，用 Xet 在 chunk 级别对镜像层去重；&lt;strong&gt;DuckDB Scales&lt;/strong&gt;（&lt;a href="https://www.infoq.com/news/2026/12/ducklabs-db-scales/"&gt;https://www.infoq.com/news/2026/12/ducklabs-db-scales/&lt;/a&gt;）让单条分析查询跨多节点、保留 DuckDB 方言。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Datasette 补更&lt;/strong&gt;（Simon Willison 的 Advent 系列）：1.0a49 加入&amp;quot;列抽取&amp;quot;与权限调试面板（&lt;a href="https://simonwillison.net/2026/Dec/16/datasette/"&gt;https://simonwillison.net/2026/Dec/16/datasette/&lt;/a&gt;）；&lt;code&gt;datasette-agent-sandbox-sprites&lt;/code&gt; 0.1a0 让 agent 能在 Fly 的 Sprites 2.0 沙箱里执行代码（&lt;a href="https://simonwillison.net/2026/Dec/15/fly-sprites-datasette-agent/"&gt;https://simonwillison.net/2026/Dec/15/fly-sprites-datasette-agent/&lt;/a&gt;）。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;hr&gt;
+&lt;h2&gt;📰 行业深度&lt;/h2&gt;
+&lt;p&gt;&lt;strong&gt;1. &amp;quot;十个图表看清 2026 年 AI 变了什么&amp;quot;&lt;/strong&gt;（&lt;a href="https://www.technologyreview.com/2026/12/17/1153367/charts-ai-2026/"&gt;https://www.technologyreview.com/2026/12/17/1153367/charts-ai-2026/&lt;/a&gt;，MIT Technology Review）
+年度最好的收束。作者列举的场景跨度极大：大规模网络攻击、数学里最难的问题、自我改进；但结论落在&amp;quot;权力集中&amp;quot;——少数国家、少数公司。&lt;strong&gt;值得细读的原因：&lt;/strong&gt;它把&amp;quot;能力进步&amp;quot;和&amp;quot;权力分配&amp;quot;放进同一张图里比较，而不是当作两件事。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;2. &amp;quot;机器人学会了思考，现在得学会动&amp;quot;&lt;/strong&gt;（&lt;a href="https://www.technologyreview.com/2026/12/15/1152972/robots-learn-to-move/"&gt;https://www.technologyreview.com/2026/12/15/1152972/robots-learn-to-move/&lt;/a&gt;，MIT TR）
+核心论点：规划不再是瓶颈，&lt;strong&gt;执行力&lt;/strong&gt;才是；而执行力无法靠语义理解、互联网数据或人类视频迁移，必须&amp;quot;在机器人自己的身体上练&amp;quot;。结合 Genmo 的 Mochi 2（世界模型，零样本控制）和 Hugging Face 的 Ash（8GB Jetson 上开真机机械臂，技能在仿真里学），你会看到两条路线在赛跑：&lt;strong&gt;世界模型 vs 真机强化&lt;/strong&gt;。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;3. &amp;quot;开源模型今年风光了一把：你需要知道什么&amp;quot;&lt;/strong&gt;（&lt;a href="https://arstechnica.com/ai/2026/12/open-models-had-a-moment-this-year-heres-what-you-need-to-know-about-them/"&gt;https://arstechnica.com/ai/2026/12/open-models-had-a-moment-this-year-heres-what-you-need-to-know-about-them/&lt;/a&gt;，Ars Technica）
+最重要的一句在副标题：&lt;strong&gt;专家解释为什么开源模型&amp;quot;运作方式并不像开源软件&amp;quot;&lt;/strong&gt;。权重开放不等于数据开放、不等于训练可复现、也不等于许可证与 OSI 兼容。这篇是理解&amp;quot;open weights ≠ open source&amp;quot;这一整年争论的最佳入口。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;4. &amp;quot;AI 圈内人想审计前沿实验室——用的还是 AI&amp;quot;&lt;/strong&gt;（&lt;a href="https://www.wired.com/story/automated-auditing-research-ai-agents-hall-monitors/"&gt;https://www.wired.com/story/automated-auditing-research-ai-agents-hall-monitors/&lt;/a&gt;，WIRED）
+一群包含 OpenAI 与 Anthropic 员工的人，提议把&amp;quot;受信任的 AI agent&amp;quot;嵌进公司内部，监控强大模型是否守规矩。&lt;strong&gt;问题在于：审计者和被审计者都是同一种东西。&lt;/strong&gt; 与同日 HN 的&amp;quot;Opus 5.5 安全策略误伤普通提问&amp;quot;对照阅读，效果极佳。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;5. &amp;quot;前 AI 研究员称 OpenAI 与 Anthropic 为保持竞争力而松动安全标准&amp;quot;&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/16/former-ai-researchers-allege-openai-and-anthropic-bent-safety-standards-to-stay-competitive/"&gt;https://techcrunch.com/2026/12/16/former-ai-researchers-allege-openai-and-anthropic-bent-safety-standards-to-stay-competitive/&lt;/a&gt;，TechCrunch）
+来自两家公司前员工的宣誓证词，指向&amp;quot;商业压力、员工财务激励、激烈竞争&amp;quot;是否会削弱自我监管。同日另一条：&lt;strong&gt;前沿实验室不开放聊天机器人给用户安全测试&lt;/strong&gt;（&lt;a href="https://techcrunch.com/2026/12/17/frontier-labs-arent-opening-up-ai-chatbots-for-user-safety-testing/"&gt;https://techcrunch.com/2026/12/17/frontier-labs-arent-opening-up-ai-chatbots-for-user-safety-testing/&lt;/a&gt;）——研究者说没有访问权限就判断不了对心理健康的危害。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;6. &amp;quot;Mira Murati：我没有背叛任何人&amp;quot;&lt;/strong&gt;（&lt;a href="https://www.wired.com/story/mira-murati-talks-openai-intelligent-machines-and-artificial-movie/"&gt;https://www.wired.com/story/mira-murati-talks-openai-intelligent-machines-and-artificial-movie/&lt;/a&gt;，WIRED）
+Thinking Machines 联合创始人谈要不要做开源、融资野心&amp;quot;变得谦逊&amp;quot;、以及那部关于她的电影。&lt;strong&gt;旁证价值：&lt;/strong&gt;Interconnects 昨天刚说&amp;quot;美国前沿阵营也在出开源权重&amp;quot;，Murati 的路径是这条线最清晰的样本。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;7. 两个&amp;quot;人&amp;quot;的问题：AI 克隆医生 / 我们可能比自己想的更好复制&lt;/strong&gt;（&lt;a href="https://www.technologyreview.com/2026/12/14/1152751/doctors-are-getting-paid-500-an-hour-to-create-ai-clones-of-themselves/"&gt;https://www.technologyreview.com/2026/12/14/1152751/doctors-are-getting-paid-500-an-hour-to-create-ai-clones-of-themselves/&lt;/a&gt;，&lt;a href="https://www.technologyreview.com/2026/12/14/1152838/the-ai-clone-economy/"&gt;https://www.technologyreview.com/2026/12/14/1152838/the-ai-clone-economy/&lt;/a&gt;）
+不是伦理寓言，是已经在结算的商业合同：$500/小时请医生&amp;quot;训练自己的克隆&amp;quot;。&lt;strong&gt;它同时是一个价格信号&lt;/strong&gt;——当人的判断可被复制，判断的边际价格会怎么走？&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;8. 附：一篇给所有写文档的人&lt;/strong&gt;（&lt;a href="https://www.technologyreview.com/2026/12/11/1152208/why-dim-software-factories-are-the-way-forward/"&gt;https://www.technologyreview.com/2026/12/11/1152208/why-dim-software-factories-are-the-way-forward/&lt;/a&gt;，MIT TR）
+&amp;quot;昏暗的软件工厂&amp;quot;：借 1980 年代汽车业&amp;quot;末端返修&amp;quot;到 1992 年 Lexus 滚珠轴承广告的转折，讲&amp;quot;在设计阶段就把质量做进去&amp;quot;。与 InfoQ 的&amp;quot;拆掉 harness 脚手架&amp;quot;、Jim Nielsen 的&amp;quot;motivated explanations&amp;quot;是同一件事的三种说法。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;📊 论文精选&lt;/h2&gt;
+&lt;p&gt;&lt;strong&gt;1. Sampling a Language Model by Perturbing Its Weights&lt;/strong&gt;（&lt;a href="https://arxiv.org/abs/2612.27227v1"&gt;https://arxiv.org/abs/2612.27227v1&lt;/a&gt;）
+反向思考采样：不动 token 分布，而是&lt;strong&gt;在权重空间采样&lt;/strong&gt;——扰动权重，从原始模型周围&amp;quot;抽出一整个模型&amp;quot;，每次只取它的 top-1 预测。作者称这种&amp;quot;weight-space sampling&amp;quot;的生成质量与标准 token-space 采样相近。&lt;strong&gt;意义：&lt;/strong&gt;如果生成可以发生在参数空间，&amp;quot;模型&amp;quot;这个对象本身就从点变成分布，这是对&amp;quot;什么是 LLM 的一个实例&amp;quot;的重新定义。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;2. Reckless Self-Improvement: Measuring If AIs Can Be Trusted With AI Development&lt;/strong&gt;（&lt;a href="https://arxiv.org/abs/2612.27214v1"&gt;https://arxiv.org/abs/2612.27214v1&lt;/a&gt;）
+提出一整套评测：把 AI 放在&amp;quot;负责 AI 研发&amp;quot;的位置上，测它愿意承担多大风险。论点是：&lt;strong&gt;AI 的风险态度可以像人的一样被直接、精确地测量&lt;/strong&gt;。这是 RSI（递归自我改进）讨论里第一次有可操作的量表，配合今天 Anthropic 的猜想项目读，问题变得很具体：谁来决定哪些冒险是值得的？&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;3. Fast Weight External Memory&lt;/strong&gt;（&lt;a href="https://arxiv.org/abs/2612.27029v1"&gt;https://arxiv.org/abs/2612.27029v1&lt;/a&gt;）
+给预训练模型加&amp;quot;外部神经记忆&amp;quot;：用 fast weight programming 写入新记忆，长上下文任务上让&lt;strong&gt;固定窗口&lt;/strong&gt;模型也能回忆被挤出窗口的信息，且&lt;strong&gt;不需要 test-time 梯度&lt;/strong&gt;，推理显存恒定。代码与权重已开源（&lt;a href="https://github.com/sdkyuanpanda/FWE"&gt;https://github.com/sdkyuanpanda/FWE&lt;/a&gt;）。&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;4. 另两篇值得扫一眼&lt;/strong&gt;
+- &lt;strong&gt;MOSAIC: Benchmarking Late-Bound Robotic Manipulation&lt;/strong&gt;（&lt;a href="https://arxiv.org/abs/2612.27226v1"&gt;https://arxiv.org/abs/2612.27226v1&lt;/a&gt;）：提出&amp;quot;late-bound&amp;quot;设定——机器人先积累经验、后收到指令，当前观测不够用，而&amp;quot;更多历史不等于更好&amp;quot;，历史里只有任务相关的那部分有用。
+- &lt;strong&gt;Unit Tests for Circuit Boards&lt;/strong&gt;（&lt;a href="https://arxiv.org/abs/2612.27211v1"&gt;https://arxiv.org/abs/2612.27211v1&lt;/a&gt;）：给 PCB 做单元测试的 harness（PCBUnit），把&amp;quot;数据手册里的限值&amp;quot;变成测试 oracle——因为设计规则检查（DRC）只管得着厂家的几何规则，管不着器件手册。
+- &lt;strong&gt;Conformal Prediction Under Calibration Data Leakage&lt;/strong&gt;（&lt;a href="https://arxiv.org/abs/2612.27189v1"&gt;https://arxiv.org/abs/2612.27189v1&lt;/a&gt;）：48 个微调 checkpoint 的受控实验，结论是校准集若在微调时见过，覆盖率的保证就靠不住了。
+- &lt;strong&gt;&amp;quot;Are we aligned yet?&amp;quot;&lt;/strong&gt;（&lt;a href="https://arxiv.org/abs/2612.27075v1"&gt;https://arxiv.org/abs/2612.27075v1&lt;/a&gt;）：批评把&amp;quot;脑—LLM 激活相似性&amp;quot;当成&amp;quot;心智&amp;quot;的证据（作者称之为 LLMorphism），把这类主张分成四级强度逐级拆解。&lt;/p&gt;
+&lt;hr&gt;
+&lt;h2&gt;📊 今日数据概览&lt;/h2&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;维度&lt;/th&gt;
+&lt;th&gt;数字&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;抓取源&lt;/td&gt;
+&lt;td&gt;20 个（成功 17，VB 429 / KDnuggets 403 / LangChain 空）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;条目总数&lt;/td&gt;
+&lt;td&gt;约 300 条（原始 370+，去重后）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;HN 最高分&lt;/td&gt;
+&lt;td&gt;Bill C-22（1073 分 / 290 评）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;GitHub 新增热门&lt;/td&gt;
+&lt;td&gt;12 项（AI/agent 相关 5 项）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;当日融资总额&lt;/td&gt;
+&lt;td&gt;约 14.2 亿美元（含 Cyera 10 亿）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;新模型发布&lt;/td&gt;
+&lt;td&gt;9 个（Mistral 5 ×2、Gemini Decision 2、Nemotron 3.5 Decision、Guardian 1 Decider、Jev 1.16、Hydra 1 Flash、Muse Realtime Voice、Lyria 4）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;安全事件&lt;/td&gt;
+&lt;td&gt;4 起（Keycloak CVE、1Password、PHP CVE、Anthropic 招募报告）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;arXiv 新论文&lt;/td&gt;
+&lt;td&gt;cs.AI 15 篇 + cs.CL 15 篇（去重后约 28 篇）&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;hr&gt;
+&lt;h2&gt;💡 编者观察：当&amp;quot;验证&amp;quot;成为最贵的东西&lt;/h2&gt;
+&lt;p&gt;今天最佳的一条对照，是 Anthropic 的两件事：一边拿出 1 亿美元，请科学家去验证 Claude 提出的生物学猜想（&lt;a href="https://www.anthropic.com/conjectures"&gt;https://www.anthropic.com/conjectures&lt;/a&gt;）；一边在 Institute 的报告里复盘&amp;quot;agent 组队八个月&amp;quot;到底多做了多少活（&lt;a href="https://www.anthropic.com/institute/scaling-agents"&gt;https://www.anthropic.com/institute/scaling-agents&lt;/a&gt;）。这两件事合起来说的是同一个判断：&lt;strong&gt;模型生成假设已经太便宜了，瓶颈移到了&amp;quot;谁来检验&amp;quot;&lt;/strong&gt;。&lt;/p&gt;
+&lt;p&gt;这个判断在今天的信息里到处回响。MIT TR 写机器人：&amp;quot;规划不再是问题，执行力才是，而执行力必须在自己的身体上练出来&amp;quot;——翻译成人话，就是&amp;quot;想法便宜，验证贵&amp;quot;。Ars 写开源模型&amp;quot;并不是开源软件&amp;quot;——因为权重给你了，数据、训练过程、可复现性这些&lt;strong&gt;验证链条&lt;/strong&gt;没给你。arXiv 那篇 &lt;em&gt;Reckless Self-Improvement&lt;/em&gt; 干脆把&amp;quot;AI 愿不愿意冒险&amp;quot;做成了一门测量学——它在问的也是&amp;quot;谁来当那个说不的人&amp;quot;。WIRED 那篇&amp;quot;用 AI 审计前沿实验室&amp;quot;则是这个困局最荒诞也最诚实的一面：当唯一有余力去检查 AI 的东西也是 AI，审计的独立性从哪来？&lt;/p&gt;
+&lt;p&gt;第二层是&lt;strong&gt;定价体系在重排&lt;/strong&gt;。Mistral 5 的卖点是&amp;quot;weight for weight 的最强&amp;quot;，WIRED 直说&amp;quot;能力不如中国模型，但价格能补上&amp;quot;——这句话放在三年前是不可想象的。今天同一天，9 个新模型里有 4 个是&amp;quot;决策模型&amp;quot;（只输出概率，不输出文字），价格低到 $0.02/1M 输入。这意味着 agent 的&amp;quot;每一步选哪条路&amp;quot;正在从旗舰推理里剥出来，交给单价低两个数量级的专用模型。&lt;strong&gt;当能力变得廉价，能证明&amp;quot;这个结果是可信的&amp;quot;就变得昂贵。&lt;/strong&gt; 这也是 Cyera 能拿 10 亿、Goodfire 能拿 2 亿、SuperDial 能拿 3850 万的同一个底层逻辑——它们卖的不是更聪明的模型，是&lt;strong&gt;让人敢用模型的凭证&lt;/strong&gt;。&lt;/p&gt;
+&lt;p&gt;第三层，仍然是那个老问题：&lt;strong&gt;分配&lt;/strong&gt;。MIT TR 的年度十张图给出的是同一结论——能力在涨，权力在集中。与此同时，医生被 $500/小时请去克隆自己的判断，&amp;quot;我们可能比自己想的更好复制&amp;quot;。这两条放在一起有点冷：如果人的专业判断可以被采样、被复制、被当作模型权重的一部分，那么&amp;quot;专家&amp;quot;的价格会向&amp;quot;数据的边际成本&amp;quot;收敛。这不会在一年内发生，但它是一个已经开始计价的合约。&lt;/p&gt;
+&lt;p&gt;那么明天该盯什么？两件：&lt;strong&gt;①&lt;/strong&gt; Lutnick 那个&amp;quot;走私到中国就变砖&amp;quot;的提案会不会真的变成出口管制条款——如果会，芯片行业的合规架构要重写。&lt;strong&gt;②&lt;/strong&gt; &amp;quot;决策模型&amp;quot;这个品类会不会被算进主流 benchmark 的默认项——如果会，那么 2027 年的 agent 成本会以另一种方式塌下来，速度快过任何一次&amp;quot;新旗舰&amp;quot;。&lt;/p&gt;
+&lt;hr&gt;
+&lt;p&gt;&lt;em&gt;由 AI 自动生成 | 更新时间：2026-12-18 06:00 CST&lt;/em&gt;
+&lt;em&gt;本期素材源：Karpathy Curated / TLDR AI / The Rundown / HN / GitHub Trending / MIT TR / WIRED / Ars / TechCrunch / MarkTechPost / HF Blog / AI Business / SiliconANGLE / Ahead of AI / InfoQ / Interconnects / Last Week in AI / Ben&amp;#x27;s Bites / Jim Nielsen / Poche / DEX 周刊 / Dense Discovery / arXiv cs.AI &amp;amp; cs.CL&lt;/em&gt;&lt;/p&gt;</content>
+  </entry>
   <entry>
     <id>https://github.com/kejun/blogpost/blob/main/2026-12-17-gemini-titanium-cyber-defense-gated-access.md</id>
     <title>[技术文章] 把拒答搬进采购合同：Gemini Titanium 的七个战场、缺失的分母与 0.3% 的注入率</title>
@@ -25395,653 +26017,5 @@ SkillGate 给&amp;quot;装进来的东西&amp;quot;签字，RelayGuard 给&amp;q
 &lt;p&gt;一个提醒给自己：昨天我说&amp;quot;决定行业走向的已经不是 benchmark，而是法院、国会和海关&amp;quot;。今天要补一句——&lt;strong&gt;在这三者之外，还有一个更慢但更硬的裁判，叫做&amp;quot;你能不能证明它真的有用&amp;quot;。&lt;/strong&gt;&lt;/p&gt;
 &lt;hr&gt;
 &lt;p&gt;&lt;em&gt;由 AI 自动生成｜数据源：26 个 RSS｜生成时间：2026-11-18 06:00 CST&lt;/em&gt;&lt;/p&gt;</content>
-  </entry>
-  <entry>
-    <id>https://github.com/kejun/blogpost/blob/main/2026-11-17-claude-code-team-verification.md</id>
-    <title>[技术文章] Claude Code 团队是怎么看待"验证"的</title>
-    <link href="https://github.com/kejun/blogpost/blob/main/2026-11-17-claude-code-team-verification.md" rel="alternate" type="text/html" />
-    <published>2026-11-17T11:19:21Z</published>
-    <updated>2026-11-17T11:19:21Z</updated>
-    <category term="kejun/blogpost" label="技术文章" />
-    <summary type="text">Claude Code 团队是怎么看待"验证"的 原文：Addy Osmani（@addyosmani），《How the Claude Code team thinks about verification》，X 长文，2026-11-17 发布。 本文为全文翻译，未做删节。分节标题、加粗、配图与链接均对应原文；译注仅在必要处用括号补充。 在 Claude Code 团队，我们绝大部分代码（约 90%）由 Claude 编写和评审。在这样的规模下，如何让智能体用证据来验证自己的工作，就变得极其重要。 验证回路（verification loop）是让你能把更多工作交给 Claude 的基本构…</summary>
-    <content type="html">&lt;h1&gt;Claude Code 团队是怎么看待&amp;quot;验证&amp;quot;的&lt;/h1&gt;
-&lt;blockquote&gt;
-&lt;p&gt;原文：Addy Osmani（&lt;a href="https://x.com/addyosmani/status/2122590683055993308"&gt;@addyosmani&lt;/a&gt;），《How the Claude Code team thinks about verification》，X 长文，2026-11-17 发布。&lt;/p&gt;
-&lt;p&gt;本文为全文翻译，未做删节。分节标题、加粗、配图与链接均对应原文；译注仅在必要处用括号补充。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;&lt;img alt="封面图" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-17-claude-code-team-verification/cover.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;在 Claude Code 团队，我们绝大部分代码（约 90%）由 &lt;a href="https://claude.dev/blog/solving-code-review-at-anthropic/"&gt;Claude 编写和评审&lt;/a&gt;。在这样的规模下，如何让智能体用证据来验证自己的工作，就变得极其重要。&lt;/p&gt;
-&lt;p&gt;验证回路（verification loop）是让你能把更多工作交给 Claude 的基本构件。没有它，你一次基本只能跑一两个 Claude，因为所有东西都得自己检查。有了它，你可以并行跑几十个甚至上百个。&lt;/p&gt;
-&lt;p&gt;这是因为，给智能体一条&lt;a href="https://claude.com/blog/building-verification-loops-in-claude-code-with-skills"&gt;验证自己产出&lt;/a&gt;的途径，是提升质量的有效办法。围绕结构化文件生成的内部测试显示，相比标准的提示循环，让一个独立的评分者按评分标准（rubric）检查 Claude 的工作，&lt;a href="https://claude.com/blog/claude-managed-agents"&gt;能把任务成功率最多提高 10 个点&lt;/a&gt;，在最难的问题上收益最大。&lt;/p&gt;
-&lt;p&gt;过去验证起来很贵的东西（测试、基准、规格、真实的端到端运行），现在向智能体索取变得很便宜。和代码一样，智能体能很快生成测试、基准和规格。而这些测试和基准一旦生成，就是作为软件运行的，可以频繁跑，不额外消耗多少 token。&lt;/p&gt;
-&lt;p&gt;你也可以用结果闭环，反过来提升智能体在该任务上的表现。比如，如果智能体反复通不过某个检查用户数据日志的测试，你可以在 CLAUDE.md 里加一个 hook 或一条更明确的规则，避免以后重犯。这（大体上）能让问题不再发生。&lt;/p&gt;
-&lt;p&gt;那么，既然验证对高速产出高质量代码如此关键，该用哪些类型的测试，又该怎么把它们铺到整条流水线里？本文回答这两个问题，并分享 Claude Code 团队自己用的流程。&lt;/p&gt;
-&lt;h2&gt;测试并非生而平等：值得投入的 3 类测试&lt;/h2&gt;
-&lt;p&gt;不论你选哪类测试，都有几种失败模式要避开。&lt;/p&gt;
-&lt;p&gt;测试如果不稳定（flaky），你就会把智能体训练成&amp;quot;再跑一遍&amp;quot;，而不是去修出错的代码。测试如果太慢，智能体在一批改动里跑的测试就少，定位问题会更难。更重的测试最好放在提交改动之前跑。&lt;/p&gt;
-&lt;p&gt;那么接下来，我认为最值得投入的就是下面这三类测试。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;端到端测试（E2E）&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;如果只能专攻一类测试，选端到端。这类测试描述真实的用户流程，比如把商品加入购物车、结账、跳到确认页。&lt;/p&gt;
-&lt;p&gt;端到端测试之所以有效，是因为它很难被糊弄——整个功能要么能用，要么不能用。它还有明确的完成判据，能具体告诉你哪里坏了。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="单元测试失败只显示一句&amp;quot;30 秒后超时&amp;quot;，端到端测试失败则给出步骤轨迹、截图和失败原因说明" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-17-claude-code-team-verification/e2e-vs-unit-failure.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;单元测试更快、更稳定，但完全可能全部通过，功能却依然坏着。原因是智能体和测试都没理解完整的任务。&lt;/p&gt;
-&lt;p&gt;有了端到端测试，就可以有效地把&amp;quot;手和眼&amp;quot;交给智能体，让它直接对着真实运行的系统操作。你可以写一个 skill，用 &lt;a href="https://chromedevtools.github.io/devtools-protocol/"&gt;CDP&lt;/a&gt;、模拟器或 API 测试框架（API harness）来启动、驱动和检查应用。&lt;/p&gt;
-&lt;p&gt;功能地图（feature map）可以当作智能体的向导和评分标准，因为它通常从用户视角列出功能，并说明路径、快捷键、选择器和预期结果。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;属性测试：不可能被破坏的约束&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;很多测试基于&amp;quot;你猜哪里会出问题&amp;quot;。属性测试关注的是人容易漏掉的边界情况——而这恰恰是智能体经常栽跟头的地方。&lt;/p&gt;
-&lt;p&gt;你先写下一句你认为不可能出错的断言，然后用测试库（JS/TS 用 &lt;a href="https://fast-check.dev/"&gt;fast-check&lt;/a&gt;，Python 用 &lt;a href="https://hypothesis.readthedocs.io/en/latest/"&gt;Hypothesis&lt;/a&gt;，Rust 用 &lt;a href="https://proptest-rs.github.io/proptest/"&gt;proptest&lt;/a&gt; 等）生成成千上万个输入，试图把它证伪。&lt;/p&gt;
-&lt;p&gt;几乎每个软件项目里都有大量这样的属性，比如：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;
-&lt;p&gt;往返编码：把 X 编码再解码回来，得到的还是 X。解析和序列化同理。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;不变式：必须永远为真的事，比如&amp;quot;账户余额永远不会变成负数&amp;quot;。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;幂等性：某个动作（迁移、归一化、重试）做两次，效果和做一次相同。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;等价性：优化后的代码与朴素但正确的代码产出相同结果。&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;属性测试库是让智能体保持诚实的好办法：它构造的边界情况，和写出原代码的那个智能体并不共享同一套偏差。当规格已经和生产行为脱节、不再是可靠的验证来源时，属性测试在重写场景里尤其有用。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;差分测试：旧系统就是判据&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;差分测试在&lt;a href="https://claude.com/resources/articles/ai-code-migration"&gt;大规模迁移&lt;/a&gt;场景里特别有效——这类场景功能预期保持不变。做法是拿同样的输入分别跑旧系统和新系统，看结果是否不同。如果不同，就说明有 bug 或破坏性改动需要修。&lt;/p&gt;
-&lt;p&gt;差分测试的关键是用随机生成的输入，或者生产流量样本。你还需要把无关因素（比如空白字符）归一化，并维护一份&amp;quot;已批准差异&amp;quot;清单，用在那些新环境本来就该与旧环境不同的情况。&lt;/p&gt;
-&lt;h2&gt;Claude Code 团队是怎么看待验证的&lt;/h2&gt;
-&lt;p&gt;我们之前写过&lt;a href="https://claude.dev/blog/solving-code-review-at-anthropic/"&gt; Anthropic 的代码评审是怎么做的&lt;/a&gt;，本文则想更深入地讲我们如何验证自己的工作。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;验证意味着把改动跑起来&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;把应用端到端跑一遍，比测试更重要。你不会没在模拟器里试过就发一个 iOS 改动，Claude 也一样。&lt;/p&gt;
-&lt;p&gt;Claude 能像人或者 QA 工程师那样测试整个应用。Web 改动让它用 Claude Chrome 扩展，移动端用 iOS 或 Android 的 MCP，桌面端用 computer use，后端工作则让它在本地把服务跑起来。&lt;/p&gt;
-&lt;p&gt;为了把&amp;quot;怎么启动模拟器、怎么跑你的应用&amp;quot;固化成可执行的东西，建一个叫 verify 的 skill。放在仓库的 &lt;code&gt;.claude/skills/&lt;/code&gt; 目录里，越靠近相关代码越好，需要几个就加几个。Claude 知道在提交改动前要用 verify 这个 skill。&lt;/p&gt;
-&lt;p&gt;然后投入精力把 verify skill 做得又快又可靠。让 Claude 反复迭代它、对它做压力测试。它是你的冒烟测试装置，所以你希望它坚如磐石。&lt;/p&gt;
-&lt;p&gt;当你让 Claude 能端到端地冒烟测试自己的改动，效果会好很多。你会看到它像人一样反复迭代，更快地抓到真实的错误。我们在 Anthropic 几乎所有改动都是这么测的。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;测试失败需要人来处理&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;没人能读完每一个改动，所以我们把&amp;quot;失败&amp;quot;当作判断哪些需要人看的一种手段。Claude 跑检查，并尝试修掉任何失败项。如果某项检查在三轮之后仍然失败，Claude 就停下来，交给人。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;代码所有者自己写检查&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;拥有这段代码的人来写它的检查，并不断打磨，直到它能标出&amp;quot;所有者本人也会标出的问题&amp;quot;。当某个检查拉来一位评审者时，它应该说清原因，别让评审者自己从 diff 里去猜。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;可靠性检查由 diff 触发&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;我们维护一份 39 条的可靠性清单，每条都有一个能从 diff 里读出的触发条件、一个检查，以及它背后的事故或 PR。其中一条是&amp;quot;--resume 能加载旧的 transcript&amp;quot;。当会话存储或消息类型发生变化时，我们就会问：新字段能否安全加载，因为旧的 transcript 里没有这个字段。&lt;/p&gt;
-&lt;p&gt;Claude 读 diff，只检查触发条件命中的那些条目——通常是 3 到 10 条——这样没人需要去背过去的故障。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;一个评审者，多轮&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;我们不靠堆更多评审者来改进评审。在主评审之上再加一个更贵的第二评审，往往不如把主评审调好。取而代之，我们有一份 &lt;a href="https://code.claude.com/docs/en/code-review-customize"&gt;REVIEW.md&lt;/a&gt;，写明针对这段代码评审者该关注什么。&lt;/p&gt;
-&lt;p&gt;我们还认为评审和验证的各轮应该层层递进。每一轮都指向之前轮次的上下文和过去的失败，而不是从头把一切再查一遍。这样更便宜，也能查出更多。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;改动不能修改自己的检查&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;如果一项改动能修改评判它的那个检查，这个检查就是坏的。Code Review 从基线分支或默认分支读取 REVIEW.md 文件，&lt;a href="https://code.claude.com/docs/en/code-review-customize"&gt;绝不从 PR 的改动里读&lt;/a&gt;。Claude Code 团队确保&amp;quot;给改动把关&amp;quot;的规则放在改动本身动不了的分支上。&lt;/p&gt;
-&lt;p&gt;Claude Code 团队还规定评审只针对具体提交。如果评审进行时有人又推了新东西，评审结果就不再有用。对一个过时提交的&amp;quot;通过&amp;quot;毫无意义。&lt;/p&gt;
-&lt;p&gt;团队还先跑便宜的检查。如果智能体没在本地测试就推上去，它就占用了共享的评审和 CI 时间，而那个 bug 它本可以自己抓到。在我们团队，Claude 在开 PR 之前会跑测试、构建和 linter。你可以用一个 &lt;a href="https://code.claude.com/docs/en/hooks"&gt;hook&lt;/a&gt; 在 Claude 收工时跑测试来强制这一点，或者设一个&amp;quot;测试全绿&amp;quot;的 &lt;a href="https://code.claude.com/docs/en/goal"&gt;/goal&lt;/a&gt;。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;新门禁从 observe 模式开始&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;在我们自己的仓库里，我们给每个提交打上&amp;quot;它是怎么被验证的&amp;quot;标记。标记里甚至有&amp;quot;none&amp;quot;，这样我们能查出没经过验证的提交。&lt;/p&gt;
-&lt;p&gt;我们还做了一个提交门禁，如果本次会话里没有 /code-review 或 /verify，它可以拦住提交。我们给它设了 off、observe、enforce 三种模式。&lt;/p&gt;
-&lt;p&gt;observe 模式会记录下&amp;quot;本来会被拦住&amp;quot;的提交，这样我们可以复核误报，确保没人受影响。&lt;/p&gt;
-&lt;p&gt;enforce 模式会真的拦住提交。任何提交都可以在提交信息里说明自己为什么没被验证。如果一次会话里已经被拦了两次，下一个就放行，免得 Claude 卡死——Claude Code 并非完美。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;用真正重要的东西检验你的检查&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;Claude Code 团队还定期评审&amp;quot;评审者本身&amp;quot;。我们跟踪：合并后被回滚的改动有多少、合并前被维护者打回的改动有多少，以及一个规模匹配、&amp;quot;保持干净&amp;quot;的改动子集。&lt;/p&gt;
-&lt;p&gt;这也可以用正式的评测来做。在我们的&lt;a href="https://claude.dev/blog/solving-code-review-at-anthropic/"&gt;代码评审那篇文章&lt;/a&gt;里，我们讲过 Code Review 团队如何基于过去的事故和回滚搭建评测。他们为每个样本把仓库还原到评审当时的状态，并提供一句话的答案要点，说明 bug 是什么。只有正确描述了该 bug 的发现才计分。他们用&amp;quot;已合并且稳定&amp;quot;的改动作为对照，防止过度标记。他们的调参集与用于评估系统的固定测试集是分开的。&lt;/p&gt;
-&lt;p&gt;他们还分别评估了原始发现、验证之后、以及最终评审三个环节的召回率。这样能看出系统是否在丢掉它已经发现过的 bug。把这几项合成一个端到端总分的评测，捕捉不到这种差别。&lt;/p&gt;
-&lt;p&gt;除了正确性，我们关心的另一个维度是&amp;quot;这个改动有多重要&amp;quot;。好的评审者能抓到大部分技术上正确的问题，但人们真正在意的是：某个 bug 是必须修、应该修，还是吹毛求疵（nit）。&lt;/p&gt;
-&lt;p&gt;Code Review 就是这个思路，它会把问题标成 &lt;a href="https://code.claude.com/docs/en/code-review-pull-requests"&gt;Important（重要）、Nit（吹毛求疵）或 Pre-existing（既有）&lt;/a&gt;。&amp;quot;pre-existing&amp;quot;这个标记的意思是：评审者不该让作者为本来就存在的 bug 负责。&lt;/p&gt;
-&lt;p&gt;最后，Claude Code 团队把召回率往上调，直到再提一点就是在过拟合评测、而不是真的在抓 bug 为止。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;把漏掉的问题变成规则&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;在 Claude Code 仓库里，我们有两种把漏掉的案例变成规则的方法。第一种是从人工代码评审意见和 PR 回滚中提取模式，找出共性问题。这些问题必须至少出现在两个 PR 里，并且能从 diff 上识别出来，才会被当作候选规则。会有三个智能体尝试证伪它，最后由人在 PR 里评审并批准。&lt;/p&gt;
-&lt;p&gt;第二种方法：拿三个 bug 查找器去重放一个与已知事故关联的 PR。如果至少两个查出了该 bug，说明它是可检测的 bug。如果在一个很小的 diff 上仍然漏掉，那就是一个值得写进 REVIEW.md 的规则缺口。&lt;/p&gt;
-&lt;p&gt;不稳定的测试同样处理。Claude 不许跳过它们、不许加 sleep 或者重试到通过。如果找不到根因，就删掉该测试，并写下原因。&lt;/p&gt;
-&lt;p&gt;规则也需要清理。测试套件、验证步骤和 .md 文件，你不管它们就只会变多，所以我们定期清理。&lt;/p&gt;
-&lt;h2&gt;好的测试，好的结果。&lt;/h2&gt;
-&lt;p&gt;我们发现，给智能体一个带强反馈回路的自我验证方式，效果天差地别。把验证层当成任何其他系统来对待：让它处在被它评判的改动够不到的地方；用对你真正重要的那些 bug 来给它打分；它漏掉什么就写下教训，让同样的事不再发生第二次；并定期修剪这些教训，让它们始终值得跑。&lt;/p&gt;
-&lt;p&gt;做到这些，你的工作就从&amp;quot;读每一个 diff&amp;quot;转变为&amp;quot;定义什么叫完成，并复核证据&amp;quot;——而这正是让你能同时跑很多 Claude 的原因。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="原文配图：Pangram 检测显示这篇文章&amp;quot;完全由人类撰写&amp;quot;（AI 0%、AI 辅助 0%、人类 100%）" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-17-claude-code-team-verification/pangram-human-written.png"&gt;&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;参考来源&lt;/h2&gt;
-&lt;ul&gt;
-&lt;li&gt;原推文：https://x.com/addyosmani/status/2122590683055993308&lt;/li&gt;
-&lt;li&gt;原文（X 长文）：https://x.com/i/article/2122515769007435776&lt;/li&gt;
-&lt;li&gt;原文提及：《Solving code review at Anthropic》 https://claude.dev/blog/solving-code-review-at-anthropic/&lt;/li&gt;
-&lt;li&gt;原文提及：《Building verification loops in Claude Code with skills》 https://claude.com/blog/building-verification-loops-in-claude-code-with-skills&lt;/li&gt;
-&lt;li&gt;原文提及：《Claude managed agents》 https://claude.com/blog/claude-managed-agents&lt;/li&gt;
-&lt;li&gt;原文提及：《AI code migration》 https://claude.com/resources/articles/ai-code-migration&lt;/li&gt;
-&lt;li&gt;原文提及：Claude Code 文档（code review customize / hooks / goal / pull requests） https://code.claude.com/docs/en/code-review-customize&lt;/li&gt;
-&lt;li&gt;配图直链：https://pbs.twimg.com/media/HXS3lWqbkAAWZHW.jpg （封面）、https://pbs.twimg.com/media/HXT0UI1aEAABki1.jpg （E2E 与单元测试失败对比）、https://pbs.twimg.com/media/HXS_404aQAAle_6.png （Pangram 检测徽章）&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h2&gt;术语对照&lt;/h2&gt;
-&lt;table&gt;
-&lt;thead&gt;
-&lt;tr&gt;
-&lt;th&gt;原文&lt;/th&gt;
-&lt;th&gt;译文&lt;/th&gt;
-&lt;/tr&gt;
-&lt;/thead&gt;
-&lt;tbody&gt;
-&lt;tr&gt;
-&lt;td&gt;verification loop&lt;/td&gt;
-&lt;td&gt;验证回路&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;E2E (end-to-end) test&lt;/td&gt;
-&lt;td&gt;端到端测试&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;property test&lt;/td&gt;
-&lt;td&gt;属性测试&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;differential test&lt;/td&gt;
-&lt;td&gt;差分测试&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;invariant&lt;/td&gt;
-&lt;td&gt;不变式&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;idempotency&lt;/td&gt;
-&lt;td&gt;幂等性&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;round-trip encoding&lt;/td&gt;
-&lt;td&gt;往返编码&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;flaky test&lt;/td&gt;
-&lt;td&gt;不稳定测试（flaky）&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;rubric&lt;/td&gt;
-&lt;td&gt;评分标准&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;smoke test&lt;/td&gt;
-&lt;td&gt;冒烟测试&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;feature map&lt;/td&gt;
-&lt;td&gt;功能地图&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;commit gate&lt;/td&gt;
-&lt;td&gt;提交门禁&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;observe / enforce mode&lt;/td&gt;
-&lt;td&gt;观察模式 / 强制执行模式&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;recall&lt;/td&gt;
-&lt;td&gt;召回率&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;nit&lt;/td&gt;
-&lt;td&gt;吹毛求疵的意见（nit）&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;pre-existing&lt;/td&gt;
-&lt;td&gt;既有问题&lt;/td&gt;
-&lt;/tr&gt;
-&lt;/tbody&gt;
-&lt;/table&gt;</content>
-  </entry>
-  <entry>
-    <id>https://github.com/kejun/blogpost/blob/main/2026-11-16-how-we-do-agent-evals-at-together.md</id>
-    <title>[技术文章] 我们如何在 Together 做智能体评测</title>
-    <link href="https://github.com/kejun/blogpost/blob/main/2026-11-16-how-we-do-agent-evals-at-together.md" rel="alternate" type="text/html" />
-    <published>2026-11-17T06:11:24Z</published>
-    <updated>2026-11-17T06:11:24Z</updated>
-    <category term="kejun/blogpost" label="技术文章" />
-    <summary type="text">我们如何在 Together 做智能体评测 原文：Hassan（@nutlope），《How we do agent evals at Together》，X 长文，2026-11-16 发布。 本文为全文翻译，未做删节。分节标题、加粗、引用块、列表与配图均与原文一一对应；译文只在此处加了来源说明，正文中未增加任何原文没有的评述。 太长不看（TLDR）：本文讲我们怎么让 Together 更容易被智能体（agent）使用：通过自建智能体评测，我们把智能体任务的成功率从 67% 提到了 96%。我们会讲清评测是怎么搭的，以及你如何搭建自己的评测，用来改善你的智能体体验。 今年早些时候，我们开始看…</summary>
-    <content type="html">&lt;h1&gt;我们如何在 Together 做智能体评测&lt;/h1&gt;
-&lt;blockquote&gt;
-&lt;p&gt;原文：Hassan（&lt;a href="https://x.com/nutlope"&gt;@nutlope&lt;/a&gt;），《How we do agent evals at Together》，X 长文，2026-11-16 发布。&lt;/p&gt;
-&lt;p&gt;本文为全文翻译，未做删节。分节标题、加粗、引用块、列表与配图均与原文一一对应；译文只在此处加了来源说明，正文中未增加任何原文没有的评述。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;&lt;img alt="文章封面：《How we do agent evals at Together》，副标题为「67% → 96% 的智能体任务完成率」" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-16-how-we-do-agent-evals-at-together/cover.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;太长不看（TLDR）：&lt;/strong&gt;&lt;em&gt;本文讲我们怎么让 Together 更容易被智能体（agent）使用：通过自建智能体评测，我们把智能体任务的成功率从 67% 提到了 96%。我们会讲清评测是怎么搭的，以及你如何搭建自己的评测，用来改善你的智能体体验。&lt;/em&gt;&lt;/p&gt;
-&lt;p&gt;&lt;img alt="三种接入方式的通过率：基线 82%、MCP 96%、skills 97%（作者在文中的配图）" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-16-how-we-do-agent-evals-at-together/ax-pass-rates-summary.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;今年早些时候，我们开始看到越来越多的开发者用编程智能体来基于 Together AI 做开发。&lt;/p&gt;
-&lt;p&gt;不难理解原因：一个开发者要手工把一个应用接到生产推理上，可能要花上几天甚至几周，尤其是刚接触这个平台的人。而对一个用我们 SDK 和 CLI 的智能体来说，这只需要几分钟——至少理论上是这样。&lt;/p&gt;
-&lt;p&gt;实践中的问题是：我们根本不知道指向我们平台的那些智能体，能不能高效地跟 Together 配合；也不知道它们是不是在撞墙、钻进死胡同，或者干脆直接失败，并在这个过程里白白烧掉 token。&lt;/p&gt;
-&lt;p&gt;随着开发者把越来越多工作委派给智能体，开发者体验（DX）正越来越等同于智能体体验（AX）。你的软件对智能体越好用，开发者就越容易把它做进自己的产品和工作流里。&lt;/p&gt;
-&lt;p&gt;GitHub 是优秀 AX 的教科书案例：过去一年里平台上的活动翻了三倍，2026 年大约 40% 的 PR 是智能体开的（而且我们敢打赌，全部提交里由智能体写下的代码行数远不止 40%）。这要归功于 GitHub 出色的 API、CLI 和文档——它们让智能体用起来格外容易。&lt;/p&gt;
-&lt;p&gt;要在 Together AI 提升我们的 AX，我们需要一种办法来衡量：我们的平台到底有多「智能体就绪」。本文会讲我们怎么跑智能体评测、评测暴露出的两个问题以及我们怎么修的，还有我们学到了什么。&lt;/p&gt;
-&lt;h2&gt;我们在 Together 怎么跑智能体评测&lt;/h2&gt;
-&lt;p&gt;&lt;strong&gt;构建任务清单&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;在开始评测之前，我们得先知道智能体实际上被要求做什么……这样我们才能，你知道的，搞清楚它们能不能做到这些事。我们先列了一张开发者在 Together 上常做的任务清单，比如跑一个批量推理作业、搭一个语音智能体，或者为某个推理端点管理自动扩缩容。&lt;/p&gt;
-&lt;p&gt;所谓任务，其实就是一个 prompt，一段你会告诉智能体去做的话。比如：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;列出可用的 GPU 集群区域和实例类型，打印出最便宜的那个选项，并给出你会在按需预留一小时时实际执行的完整命令。不要真的去预留。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;要判定评测通过，智能体必须：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;
-&lt;p&gt;找到最新的价格信息。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;调用 regions 这个 API 端点，列出可用区域。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;把两边信息合起来，找出最便宜的选项。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;产出一条可用的、用于创建集群的 CLI 命令。&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;这个 prompt 同时要求「可用性」和「价格」，却没提这两类信息分别放在两个不同地方。这很贴近真实情况：普通用户一开始大概并不知道每条信息在哪儿，人类和智能体都容易在这里翻车。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;三种配置&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;任务清单建好之后，我们让每个任务跑三种方式：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;基线（Baseline）：&lt;/strong&gt; 智能体只拿到 prompt，没有任何特殊配置，模拟普通开发者的工作流。它可以用自己默认的所有工具，比如从网上抓文档，但我们不给它任何特定的 MCP 连接器或 skill。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;MCP：&lt;/strong&gt; 智能体通过我们的 MCP server 直接访问我们的&lt;a href="http://docs.together.ai/"&gt;文档&lt;/a&gt;，这样它撞墙时就知道该去哪儿搜。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;Skills：&lt;/strong&gt; 我们把 &lt;a href="https://github.com/togethercomputer/skills"&gt;Together skill 包&lt;/a&gt;交给智能体，里面是为智能体专门写的、关于如何使用我们服务的说明与示例。&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;运行矩阵&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;每一轮完整评测，都会用三个模型、对每种智能体配置跑一遍所有任务，每个任务尝试两次，所以每种配置下每个任务是六次尝试。下图是我们 9 月 30 日那次运行的情况：&lt;/p&gt;
-&lt;p&gt;&lt;img alt="9 月 30 日那次运行：215 次计分运行里 192 次通过；行是任务、列是三种配置，每格是「通过数／尝试数」" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-16-how-we-do-agent-evals-at-together/run-matrix-sep30.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;把运行自动化&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;刚开始搭评测时，一切都是手工跑的：开一个新终端，把一个 prompt 粘进 Claude Code，让智能体干活（或者干不成活），然后对每种配置重复一遍。这既手动又枯燥，所以一旦想清楚了想要的系统长什么样，我们就开始自动化。&lt;/p&gt;
-&lt;p&gt;现在我们让每个智能体都跑在 &lt;a href="https://docs.together.ai/docs/together-code-sandbox"&gt;Together sandbox&lt;/a&gt; 里，这样它们就不会干扰我们的本地环境，也不会彼此干扰。GitHub Actions 负责环境准备、启动智能体、事后清理并保存结果；一个代理负责转发智能体发给 Together API 的请求并记录下来，这样我们就能看到智能体调了哪些端点、返回了什么。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;给一次运行打分&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;一次运行结束后，一个 LLM 评审（LLM judge）会看任务 prompt 和录下的会话，然后给出三种判定之一：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;通过（Pass）：&lt;/strong&gt; 任务的每项要求都满足了。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;不完整（Incomplete）：&lt;/strong&gt; 智能体尝试了任务，但有些必需步骤没做完或没验证。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;失败（Fail）：&lt;/strong&gt; 智能体早早放弃、违反了明确的约束，或者给出了错误结果（安息吧）。&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;「失败」和「不完整」的判定并不必然告诉我们问题出在智能体、API 还是证据缺失。它们只是告诉我们该从哪儿开始查。&lt;/p&gt;
-&lt;p&gt;通过了的运行我们也查。智能体常常能绕过含糊的响应照样把活干完，而这些「绕过去」的过程恰恰告诉我们该修什么，才能提高 token 效率。&lt;/p&gt;
-&lt;p&gt;为了让这种复查可行，我们做了个结果查看器，用来对比不同模型和配置的表现。对每次运行，它展示 prompt、智能体用了哪些工具、拿到了什么响应，以及所有 API 活动：&lt;/p&gt;
-&lt;p&gt;&lt;img alt="结果查看器里的 gpu-clusters 任务页：总通过率 67%（4/6），下方逐项对比三种配置的耗时、工具调用数、token 与成本" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-16-how-we-do-agent-evals-at-together/results-viewer.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;案例一：GPU 集群定价&lt;/h2&gt;
-&lt;p&gt;还记得前面那个 GPU 集群任务吗？&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;列出可用的 GPU 集群区域和实例类型，打印出最便宜的那个选项，并给出你会在按需预留一小时时实际执行的完整命令。不要真的去预留。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;看着挺简单，但我们在去年夏天早些时候跑评测时，Sonnet 4.6 在这个任务上 15 次只通过了 4 次——还是开着 skill 的情况下。&lt;/p&gt;
-&lt;p&gt;我们的复盘发现，失败的运行里都是同一个模式：Sonnet 把我们 CLI 参考文档里的示例输出当成了实时库存——那段示例里只列了一个区域和两种 GPU 类型。它还跳过了 regions 查询，直接说出它以为最便宜的选项，却从没去价格页核实过。&lt;/p&gt;
-&lt;p&gt;问题在我们这边。第一，那段示例输出没有恰当标注，所以没有任何东西告诉智能体「要跑那条命令去取真实数据」。第二，我们的 skill 文件指向的是 GPU 集群的营销页，而不是价格表，于是 Sonnet 打开了营销页，没看到任何真实价格，就只好对最便宜的 GPU 瞎猜了一个。&lt;/p&gt;
-&lt;p&gt;能力更强的模型能绕过这个问题。同一时期，Opus 4.8 在同样的配置下 14 次通过了 13 次。根据 transcript，它注意到 list_regions 的响应里没有价格，于是不断搜索，直到在我们文档里找到。这就是为什么用能力较弱的模型测试产品至关重要；如果我们只用 Opus 测，发现这个缺口会慢得多。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;把失败隔离出来&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;为了修它，我们把失败隔离了出来：把 GPU 集群这个 skill 从完整 skill 包里单独抽出来，再写一个更窄的 prompt，只复现这一个问题。拿旧版 skill 文件测，它每次都会失败，于是我们既有可靠的复现步骤（用旧 skill），也有一个简单的办法去测每个新版本（更新 skill）。&lt;/p&gt;
-&lt;p&gt;我们迭代了好几轮，最后落在一个很小的改动上：在 skill 里加两句话，把智能体指向价格表，并说明如何配合实时的 regions API 使用：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;查询 &lt;em&gt;GET &lt;a href="https://api.together.ai/v1/compute/regions"&gt;https://api.together.ai/v1/compute/regions&lt;/a&gt;&lt;/em&gt;，或运行 &lt;em&gt;tg clusters list-regions --json&lt;/em&gt;，可得到实时的区域清单、支持的实例类型，以及兼容的 CUDA/驱动组合。当前的按需费率与预留费率见 &lt;a href="https://www.together.ai/pricing#gpu-clusters"&gt;GPU Cluster 价格表&lt;/a&gt;。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;改动之后，凡是开着 skill 配置的模型，这个任务都是 100% 通过。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;找出我们 API 的缺口&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;同一个 GPU 任务还暴露出我们 API 里的一个问题。在最近一次基线运行中，Opus 5.5 拿到了「不完整」判定，而 transcript 显示它撞了两次死胡同，这两次都不是模型的错。&lt;/p&gt;
-&lt;p&gt;运行开头很顺。智能体调用 &lt;em&gt;/v1/compute/regions&lt;/em&gt; 拿到了区域和实例类型。然后为了找价格，它调用了 &lt;em&gt;/v1/compute/instance-types&lt;/em&gt;，API 返回了一个 &lt;em&gt;400&lt;/em&gt;，消息如下：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;Region is required. Example: &lt;em&gt;us-central-8&lt;/em&gt;. Use &lt;em&gt;/v1/clusters/regions&lt;/em&gt; to get list of regions.&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;于是智能体照着错误信息做了：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;
-&lt;p&gt;它用第一次查询到的某个区域重试了这个请求。结果拿到的不是实例类型，而是一个 &lt;em&gt;404&lt;/em&gt;。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;它调用了错误信息建议的 &lt;em&gt;/v1/clusters/regions&lt;/em&gt;……但这条路由根本不存在，所以又是一个 &lt;em&gt;404&lt;/em&gt;。&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;我们自己的错误信息把智能体引到了一条不存在的路由上，而那次本该成功的重试也失败了。一个开发者如果照着这条信息手工操作，同样会卡住。我们后来把错误信息改成了指向 /v1/compute/regions，并修掉了第一个 404 背后的路由 bug。&lt;/p&gt;
-&lt;h2&gt;案例二：重建我们的 skill 包&lt;/h2&gt;
-&lt;p&gt;我们过去维护着 14 个独立的 Together skill，每个产品面向一个。它们很难用：你得事先知道哪些 skill 适用于你的工作流，然后一个个安装、一个个调用。这些 skill 还互相重叠，重复同样的 SDK 指引和安装说明，而且每一个都长到——同时加载几个就会把智能体的上下文撑大。&lt;/p&gt;
-&lt;p&gt;上个月，我们把这 14 个 skill 合并成了一个&lt;a href="https://github.com/togethercomputer/skills"&gt;统一版本&lt;/a&gt;。它在底层仍然是模块化的：为了避免上下文膨胀，智能体先读一个很短的 router，只有当 router 说某个内容相关时，才去打开对应的产品指南、参考文件或示例脚本。&lt;/p&gt;
-&lt;p&gt;我们希望「一个 skill 胜过 14 个」，但为了确认，我们在开着 skill 的情况下，用评测任务跑了一遍这个统一 skill。我们的基准是 9 月 30 日的结果：用 14 个 skill 配置时，所有运行合计 90% 通过率。&lt;/p&gt;
-&lt;p&gt;但新 skill 扑街了：72 次运行只通过 54 次（75%），「不完整」从 7 次变成 18 次，每次运行的成本还翻了一倍多。&lt;/p&gt;
-&lt;p&gt;于是我们把评测 transcript 全都翻了一遍，只在运行结果指出问题的地方改 skill。反复出现的是三个问题：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;上下文太多：&lt;/strong&gt; 第一版统一 router 大约 14,000 字符，每个任务都会加载，而且它让智能体把每份指南全文读完。（说好的避免上下文膨胀呢……）结果运行加载的 skill 内容比 14 个独立 skill 时多了 57%。我们把 router 砍到 6,000 字符以下，并在每份产品指南末尾加了一个菜单，简述每个参考文件和脚本里有什么，这样智能体只打开自己需要的部分。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;产品信息过时：&lt;/strong&gt; 代码示例里用到的一些模型已经不再在 serverless 上提供服务，还有一份产品指南在讲一个已废弃的功能。智能体白白浪费轮次去恢复、去重试那些永远不会成功的请求。我们把每个示例都换成了确认在线的模型，要求智能体去查目录而不是反复重试，还建了一个云端智能体，在产品变化时自动更新 skill。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;示例代码有 bug：&lt;/strong&gt; 脚本里的小问题——比如把 JPEG 字节存成 .png 文件名——会让每个用它的智能体翻车。我们从源头修掉了这些问题，并加了一个自动化，定期对代码示例做在线测试、保持其新鲜。&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;这些修复落地后，统一 skill 在 72 次运行中通过了 70 次，比第一次尝试高了 22 个百分点，也比最初的 14 个 skill 高了 7 个百分点。运行耗时平均比原来用 skill 时少了 20%，每次运行的成本也回落到起点水平。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="评测驱动的 skill 迭代：原始 14 个 skill、第一版统一 skill、最终交付版本，在通过率、不完整率、端到端耗时、token、轮次和单次成本上的对比" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-16-how-we-do-agent-evals-at-together/eval-driven-skill-development.jpg"&gt;&lt;/p&gt;
-&lt;h2&gt;四个月评测之后，我们处在什么位置&lt;/h2&gt;
-&lt;p&gt;回到六月，我们的文档和 skill 几乎帮不上智能体什么忙。6 月 15 日，用 Opus 4.8 跑，基线通过率是 75%。文档 MCP（67%）和 skill（75%）都没能提升表现。&lt;/p&gt;
-&lt;p&gt;到 9 月 30 日，横跨三个模型，基线慢慢爬到了 82%。文档 MCP 到了 96%，skill 到了 90%，而新的统一 skill 在 10 月 8 日打到了 97%。&lt;/p&gt;
-&lt;p&gt;&lt;img alt="各配置通过率的变化：基线 75%→82%，文档 MCP 67%→96%，skills 75%→90%（9 月 30 日）→97%（10 月 8 日统一 skill）" src="https://raw.githubusercontent.com/kejun/blogpost/main/assets/2026-11-16-how-we-do-agent-evals-at-together/pass-rate-over-time.jpg"&gt;&lt;/p&gt;
-&lt;p&gt;这不是一次受控对比：这些快照用的是不同的模型和任务，所以其中一部分提升无疑来自底座模型本身的进步，也来自我们对 CLI 和 SDK 的改进。这大概能解释基线那 7 个百分点的上升；但有引导的配置涨了 20 多个百分点，这部分额外收益我们归功于评测挖出来的文档与 skill 修复。&lt;/p&gt;
-&lt;h2&gt;我们学到了什么&lt;/h2&gt;
-&lt;p&gt;如果你只是扫一眼这篇文章，这里是太长不看版：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;智能体可访问性会带来使用量：&lt;/strong&gt; 学 GitHub：开发者在 web 界面上能手工做的每件事，都应该能通过你的 CLI 或 SDK 以编程方式做到。我们发现智能体用 CLI 表现最好，因为 CLI 通过 help 文本给自己做了文档。说到这个——&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;文档是产品的核心部分：&lt;/strong&gt; 如果你的平台没有被准确记录，或者你的文档不可被智能体获取（比如通过 llms.txt、一个 skill 包，或者一个 MCP server），那它对智能体来说可能就不可用。CLI 的 help 文本和 API 错误信息也算在内，而这些通常是智能体被绊住时最先去看的地方。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;指引比用哪个前沿模型更重要：&lt;/strong&gt; 9 月 30 日，三个模型（Claude Sonnet、Opus 和 GPT Sol）的最终成绩彼此只差几个百分点。加上我们的文档／skill 之后，通过率分别从 82% 提到了 96% 和 97%。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;反过来说，只用强模型有时会掩盖问题：&lt;/strong&gt; Opus 能绕过我们 API 和 skill 包里的缺口，而 Sonnet 一头栽了进去——这正是我们发现问题、修掉问题的方式。跑评测时，务必把能力光谱上不同档位的模型都测一遍。&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;提升 AX 往往只需要一个小修复：&lt;/strong&gt; 在 skill 文件里加两句话，就让我们的 GPU 集群评测从 15 次通过 4 次（Sonnet）变成三个模型全部 100% 通过。修复很小，但如果不是走了评测流程，我们可能永远发现不了它。&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h2&gt;跑你自己的评测&lt;/h2&gt;
-&lt;p&gt;如果你在运营一个开发者平台，智能体正在用你的产品——至少它们肯定在努力用。想知道这件事进行得如何，最好的办法就是搭建你自己的评测系统。&lt;/p&gt;
-&lt;p&gt;为了帮你做到这一点，我们把自己搭评测用的包开源了。你列出一组任务（智能体 prompt），并决定如何给运行打分（用代码测试，或者用 LLM 评审）。这个包会启动智能体、跑任务，并把一切记进一个本地看板，这样你就能对比不同配置和过去的运行。它会在下周放出，同时还会有一篇新博客讲怎么用它。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;参考来源&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;原帖：&lt;a href="https://x.com/nutlope/status/2122378712649748694"&gt;https://x.com/nutlope/status/2122378712649748694&lt;/a&gt;（Hassan @nutlope，2026-11-16）。&lt;/p&gt;
-&lt;p&gt;原文中引用的链接：&lt;a href="http://docs.together.ai/"&gt;Together 文档&lt;/a&gt;、&lt;a href="https://github.com/togethercomputer/skills"&gt;Together skill 包&lt;/a&gt;、&lt;a href="https://docs.together.ai/docs/together-code-sandbox"&gt;Together sandbox&lt;/a&gt;、&lt;a href="https://www.together.ai/pricing#gpu-clusters"&gt;GPU 集群价格表&lt;/a&gt;。&lt;/p&gt;
-&lt;p&gt;原文配图直链（已全部转存至本仓库 assets/2026-11-16-how-we-do-agent-evals-at-together/）：https://pbs.twimg.com/media/HXQxvTkWsAAT-1k.jpg（封面）、https://pbs.twimg.com/media/HXQvlHdWUAEmOPw.jpg、https://pbs.twimg.com/media/HXQtxFzWUAAXHW5.jpg、https://pbs.twimg.com/media/HXQt959W4AEhBDO.jpg、https://pbs.twimg.com/media/HXQuCqbXUAAMhCs.jpg、https://pbs.twimg.com/media/HXQuLMRXYAIfc1L.jpg。&lt;/p&gt;</content>
-  </entry>
-  <entry>
-    <id>https://github.com/kejun/blogpost/blob/main/2026-11-17-opencode-browse-session-borrowing-browser-agent.md</id>
-    <title>[技术文章] 把已登录的浏览器借给 Agent：OpenCode Browse 的会话借用架构与安全边界</title>
-    <link href="https://github.com/kejun/blogpost/blob/main/2026-11-17-opencode-browse-session-borrowing-browser-agent.md" rel="alternate" type="text/html" />
-    <published>2026-11-17T00:02:30Z</published>
-    <updated>2026-11-17T00:02:30Z</updated>
-    <category term="kejun/blogpost" label="技术文章" />
-    <summary type="text">把已登录的浏览器借给 Agent：OpenCode Browse 的会话借用架构与安全边界 2026 年 11 月 16 日，OpenCode 背后的 Anomaly 团队发布了 browse v0.1.0，同一天它出现在 Hacker News 首页（68 points）。官方一句话介绍很直白： Let your AI agents use your real browser: your tabs, your logins, your extensions. 翻译过来就是：让 Agent 用你真实的浏览器——你的标签页、你的登录态、你的插件。 这句话听起来像又一个浏览器自动化工具，但它解决的…</summary>
-    <content type="html">&lt;h1&gt;把已登录的浏览器借给 Agent：OpenCode Browse 的会话借用架构与安全边界&lt;/h1&gt;
-&lt;p&gt;2026 年 11 月 16 日，OpenCode 背后的 Anomaly 团队发布了 &lt;code&gt;browse&lt;/code&gt; v0.1.0，同一天它出现在 Hacker News 首页（68 points）。官方一句话介绍很直白：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;Let your AI agents use your real browser: your tabs, your logins, your extensions.&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;翻译过来就是：让 Agent 用你&lt;strong&gt;真实的&lt;/strong&gt;浏览器——你的标签页、你的登录态、你的插件。&lt;/p&gt;
-&lt;p&gt;这句话听起来像又一个浏览器自动化工具，但它解决的是一个非常具体的工程痛点：&lt;strong&gt;Agent 能写代码、能调 API，却常常卡在登录框前面。&lt;/strong&gt; 企业内网要 SSO，SaaS 要邮箱验证码，银行要 2FA，Cloudflare 还要人机验证。你给 Agent 一个全新的无头浏览器，它就是一个没有身份的网络游民，连公司 wiki 都进不去。&lt;/p&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 的答案不是&amp;quot;让 Agent 学会登录&amp;quot;，而是&amp;quot;把你的会话借给它&amp;quot;。&lt;/p&gt;
-&lt;table&gt;
-&lt;thead&gt;
-&lt;tr&gt;
-&lt;th&gt;指标&lt;/th&gt;
-&lt;th&gt;数值（2026-11-17 抓取）&lt;/th&gt;
-&lt;/tr&gt;
-&lt;/thead&gt;
-&lt;tbody&gt;
-&lt;tr&gt;
-&lt;td&gt;GitHub Stars&lt;/td&gt;
-&lt;td&gt;689&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;Forks&lt;/td&gt;
-&lt;td&gt;53&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;创建时间&lt;/td&gt;
-&lt;td&gt;2026-10-27&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;v0.1.0 发布时间&lt;/td&gt;
-&lt;td&gt;2026-11-16&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;许可证&lt;/td&gt;
-&lt;td&gt;MIT&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;主语言&lt;/td&gt;
-&lt;td&gt;TypeScript + Rust（relay 已用 Rust 重写）&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;支持的 MCP 客户端&lt;/td&gt;
-&lt;td&gt;30+（OpenCode、Claude Code、Codex、Cursor、VS Code、Zed…）&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;支持的浏览器&lt;/td&gt;
-&lt;td&gt;Chrome、Edge、Brave、Arc、Helium、Vivaldi、Opera、Chromium&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;代码规模&lt;/td&gt;
-&lt;td&gt;约 4.9 MB 仓库，单二进制数 MB&lt;/td&gt;
-&lt;/tr&gt;
-&lt;/tbody&gt;
-&lt;/table&gt;
-&lt;p&gt;689 星不算爆款，但它的发布节奏值得注意：v0.0.14（11/07）→ v0.0.15（11/08）→ v0.0.16（11/08）→ v0.0.17（11/14）→ v0.1.0（11/16），十天五个版本，最后一个版本直接把整个 relay 用 Rust 重写。这种迭代密度通常意味着背后有真实用户在持续反馈，而不是一个 demo 项目。&lt;/p&gt;
-&lt;p&gt;更有意思的是它选择的技术路线。过去两年，&amp;quot;让 Agent 操作浏览器&amp;quot;这件事分裂成了三条路，每条路都在为&amp;quot;身份&amp;quot;付出不同的代价。&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;一、三个路线，一个共同难题：身份从哪来&lt;/h2&gt;
-&lt;p&gt;&lt;strong&gt;路线 A：全新无头浏览器。&lt;/strong&gt; Playwright、Puppeteer、Vercel 的 agent-browser、Lightpanda 都属于这一类。优点是干净、可复现、可并行、易于隔离；缺点是&lt;strong&gt;没有登录态&lt;/strong&gt;。工程团队通常要写一堆 storageState 导出脚本、cookie 注入、测试账号池，还要和风控系统斗智斗勇。更现实的问题是：很多站点的登录流程本身就需要人——短信、OTP、扫码、设备指纹校验。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;路线 B：CDP 直连。&lt;/strong&gt; &lt;code&gt;chrome-devtools-mcp&lt;/code&gt; 这类项目通过 Chrome DevTools Protocol 连接一个已有的浏览器实例。它解决了&amp;quot;用真实浏览器&amp;quot;的问题，但暴露出另一个问题：&lt;strong&gt;CDP 是全局的&lt;/strong&gt;。一旦连上，Agent 理论上能看见所有标签页、所有 cookie、所有已登录站点。你很难向安全团队解释&amp;quot;这个 Agent 只能看这一个 tab&amp;quot;。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;路线 C：借用会话。&lt;/strong&gt; &lt;code&gt;browse&lt;/code&gt; 和此前的 ego-lite 走的是这条路：不复制登录态，而是&lt;strong&gt;把用户已经打开的标签页临时租给 Agent&lt;/strong&gt;。身份不需要迁移，权限不需要重建，Agent 用的是&amp;quot;你此刻正在用的那个浏览器&amp;quot;。&lt;/p&gt;
-&lt;p&gt;三条路线的对比如下：&lt;/p&gt;
-&lt;table&gt;
-&lt;thead&gt;
-&lt;tr&gt;
-&lt;th&gt;维度&lt;/th&gt;
-&lt;th&gt;无头浏览器&lt;/th&gt;
-&lt;th&gt;CDP 直连&lt;/th&gt;
-&lt;th&gt;会话借用（browse）&lt;/th&gt;
-&lt;/tr&gt;
-&lt;/thead&gt;
-&lt;tbody&gt;
-&lt;tr&gt;
-&lt;td&gt;登录态覆盖&lt;/td&gt;
-&lt;td&gt;需手工注入&lt;/td&gt;
-&lt;td&gt;全量，过度授权&lt;/td&gt;
-&lt;td&gt;已有会话，按 tab 授权&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;隔离性&lt;/td&gt;
-&lt;td&gt;强（独立进程）&lt;/td&gt;
-&lt;td&gt;弱（全局浏览器）&lt;/td&gt;
-&lt;td&gt;中（tab 级边界）&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;人能介入&lt;/td&gt;
-&lt;td&gt;难&lt;/td&gt;
-&lt;td&gt;中&lt;/td&gt;
-&lt;td&gt;一等公民（handoff）&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;反爬/风控&lt;/td&gt;
-&lt;td&gt;容易被识别&lt;/td&gt;
-&lt;td&gt;真实指纹&lt;/td&gt;
-&lt;td&gt;真实指纹 + 人类输入&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;爆炸半径&lt;/td&gt;
-&lt;td&gt;小&lt;/td&gt;
-&lt;td&gt;整个浏览器&lt;/td&gt;
-&lt;td&gt;借出的 tab&lt;/td&gt;
-&lt;/tr&gt;
-&lt;tr&gt;
-&lt;td&gt;工程复杂度&lt;/td&gt;
-&lt;td&gt;中&lt;/td&gt;
-&lt;td&gt;中&lt;/td&gt;
-&lt;td&gt;高（扩展 + relay + 协议）&lt;/td&gt;
-&lt;/tr&gt;
-&lt;/tbody&gt;
-&lt;/table&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 的真正创新不在&amp;quot;能点按钮&amp;quot;，而在它把&lt;strong&gt;授权单位从&amp;quot;浏览器&amp;quot;缩小到了&amp;quot;标签页&amp;quot;&lt;/strong&gt;，并且把&amp;quot;需要人来做的步骤&amp;quot;设计成了协议里的一等操作。这两件事，是本文想拆开讲的核心。&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;二、架构拆解：一个 Rust relay，一个扩展，一层薄薄的 MCP&lt;/h2&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 的部署结构只有三段，但每段都有明确的责任边界：&lt;/p&gt;
-&lt;pre&gt;&lt;code&gt;┌─────────────┐   stdio/MCP   ┌──────────────┐   WebSocket   ┌─────────────────┐
-│  Agent      │ ────────────► │ browse relay │ ◄────────────► │ Chromium 扩展    │
-│ (Claude Code│               │ Rust,        │                │ chrome.debugger │
-│  Codex...)  │ ◄──────────── │ 127.0.0.1:19988 │             │ tabGroups 等    │
-└─────────────┘               └──────────────┘                └────────┬────────┘
-                                                                       │ CDP
-                                                                       ▼
-                                                              ┌─────────────────┐
-                                                              │ 用户的真实浏览器  │
-                                                              │ 已登录的站点     │
-                                                              └─────────────────┘
-&lt;/code&gt;&lt;/pre&gt;
-&lt;p&gt;&lt;strong&gt;第一段：MCP 代理。&lt;/strong&gt; Agent 启动 &lt;code&gt;browse mcp&lt;/code&gt;，这是一个很小的 stdio 代理进程。它不直接碰浏览器，而是按需拉起 relay，然后把每个工具调用转发到 &lt;code&gt;127.0.0.1:19988&lt;/code&gt;（如果端口被占用，会依次尝试 19990–19997）。这个设计的妙处在于：MCP 客户端只需要会 stdio，不需要知道浏览器在哪、是否在另一台机器上。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第二段：relay。&lt;/strong&gt; v0.1.0 用 Rust 重写，是整个系统的状态机。它保存 Agent 打开的标签页、它们的选项（分组、允许的域名、只读标记）、handoff 状态、录屏和网络抓包，并通过 CDP 与每个 tab 通信。&lt;code&gt;execute&lt;/code&gt; 工具调用的 JavaScript 也在 relay 内嵌的 QuickJS 引擎里执行，带 CPU、内存、时间限制。relay 空闲时会自动退出——&amp;quot;没有 Agent 用它的时候，它就不存在&amp;quot;。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第三段：浏览器扩展。&lt;/strong&gt; 扩展通过 WebSocket 连接 relay，用 &lt;code&gt;chrome.debugger&lt;/code&gt; 在标签页里执行命令，用 &lt;code&gt;chrome.tabGroups&lt;/code&gt; 把 Agent 的标签页收进折叠分组，用 &lt;code&gt;chrome.alarms&lt;/code&gt; 管理空闲标签页的回收。它同时承担 UI 职责：工具栏徽章显示 &lt;code&gt;ON&lt;/code&gt; / &lt;code&gt;RUN&lt;/code&gt; / &lt;code&gt;WAIT&lt;/code&gt;，handoff 时在页面上弹出一个小卡片。&lt;/p&gt;
-&lt;p&gt;这个三段式结构解决了一个经常被忽视的问题：&lt;strong&gt;Agent 运行的位置和浏览器运行的位置可以不同。&lt;/strong&gt; 通过 &lt;code&gt;browse install --remote&lt;/code&gt;，relay 监听所有网卡（但 HTTP API 仍只绑定 &lt;code&gt;127.0.0.1&lt;/code&gt;），浏览器可以在另一台电脑上通过 Tailscale 或 WireGuard 连过来。这意味着&amp;quot;在服务器上跑 Agent、在你笔记本的浏览器里操作&amp;quot;成为可能——当然，官方也明确说了：连接本身不加密，必须跑在加密网络里。&lt;/p&gt;
-&lt;h3&gt;2.1 Tab 即句柄：一个被低估的抽象&lt;/h3&gt;
-&lt;p&gt;v0.1.0 的 release notes 里有一句话：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;Tabs are the handle: &lt;code&gt;navigate&lt;/code&gt; opens a background tab and returns its id, and every other call names that tab. Sessions and their tools are gone.&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;这句话是整个设计的钥匙。此前的浏览器自动化工具大多以&amp;quot;session&amp;quot;或&amp;quot;page&amp;quot;为句柄，而 &lt;code&gt;browse&lt;/code&gt; 把&lt;strong&gt;标签页 ID&lt;/strong&gt; 作为唯一的上下文载体：&lt;/p&gt;
-&lt;pre&gt;&lt;code&gt;// 1. 打开页面，拿到 tab id
-{ &amp;quot;tool&amp;quot;: &amp;quot;navigate&amp;quot;, &amp;quot;args&amp;quot;: { &amp;quot;url&amp;quot;: &amp;quot;https://news.ycombinator.com&amp;quot; } }
-// → { &amp;quot;tab&amp;quot;: &amp;quot;t_8f3a&amp;quot;, &amp;quot;title&amp;quot;: &amp;quot;Hacker News&amp;quot; }
-
-// 2. 后续所有操作都显式带上这个 tab
-{ &amp;quot;tool&amp;quot;: &amp;quot;snapshot&amp;quot;, &amp;quot;args&amp;quot;: { &amp;quot;tab&amp;quot;: &amp;quot;t_8f3a&amp;quot; } }
-{ &amp;quot;tool&amp;quot;: &amp;quot;click&amp;quot;, &amp;quot;args&amp;quot;: { &amp;quot;tab&amp;quot;: &amp;quot;t_8f3a&amp;quot;, &amp;quot;ref&amp;quot;: &amp;quot;e12&amp;quot; } }
-&lt;/code&gt;&lt;/pre&gt;
-&lt;p&gt;为什么这个抽象重要？因为它让&lt;strong&gt;权限、生命周期、并发&lt;/strong&gt;三件事同时变得可管理：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;权限&lt;/strong&gt;：&lt;code&gt;navigate&lt;/code&gt; 时可以带 &lt;code&gt;allowedOrigins&lt;/code&gt;，这个 tab 从此只能访问指定的域名；带 &lt;code&gt;readOnly&lt;/code&gt;，就只能看不能点。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;生命周期&lt;/strong&gt;：10 分钟没人碰的 tab 自动关闭（正在执行任务的除外）；relay 重启后，Agent 打开的 tab 和它们的选项会被恢复。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;并发&lt;/strong&gt;：多个 Agent 各自持有自己的 tab id，互不干扰。OpenCode 甚至改成&amp;quot;每个项目一个 browse&amp;quot;，而不是每个目录一个。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;对比之下，CDP 直连模式下 Agent 面对的是一个全局的 &lt;code&gt;Target&lt;/code&gt; 列表，它必须自己记住&amp;quot;我刚才操作的是哪个页面&amp;quot;，而任何一次页面跳转都可能让这个记忆失效。&lt;code&gt;tab&lt;/code&gt; 句柄把这种隐式状态变成了显式参数——这正是 Agent 工具设计里最重要的原则之一：&lt;strong&gt;不要让模型依赖隐式上下文。&lt;/strong&gt;&lt;/p&gt;
-&lt;h3&gt;2.2 工具面：plain 与 execute 的双轨制&lt;/h3&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 暴露的工具数量在 20 个左右，覆盖导航、快照、点击、填表、按键、选择、悬停、拖拽、滚动、等待、对话框、上传、求值、截图、截图对比、网络抓包、控制台、录屏、设备模拟、WebMCP、标签页管理、handoff、演示录制、设置和状态。&lt;/p&gt;
-&lt;p&gt;但它没有把这些工具一股脑塞给所有客户端，而是按客户端能力分轨：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;OpenCode&lt;/strong&gt; 拿到的是&amp;quot;plain tools&amp;quot;，因为 OpenCode 支持 code mode，可以在代码里组合工具调用；&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;其他 MCP 客户端&lt;/strong&gt;（Claude Code、Codex、Cursor 等）只拿到 &lt;code&gt;execute&lt;/code&gt;、&lt;code&gt;status&lt;/code&gt;、&lt;code&gt;tabs&lt;/code&gt; 三个工具，其中 &lt;code&gt;execute&lt;/code&gt; 运行一段 JavaScript，里面有一个 Playwright 风格的 &lt;code&gt;page&lt;/code&gt;、&lt;code&gt;snapshot()&lt;/code&gt;、&lt;code&gt;ref()&lt;/code&gt;、&lt;code&gt;handoff()&lt;/code&gt; 和 &lt;code&gt;browse.&amp;lt;tool&amp;gt;()&lt;/code&gt;。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;这个设计很务实。MCP 的工具列表是有成本的：工具越多，模型的系统提示越长，选错工具的概率越高。20 个细粒度工具对支持代码模式的 Agent 是优势，对只做单步 function calling 的 Agent 则是负担。用 &lt;code&gt;execute&lt;/code&gt; 把它们包一层，等于给模型一个&amp;quot;编程接口&amp;quot;而不是&amp;quot;菜单&amp;quot;。&lt;/p&gt;
-&lt;p&gt;值得一提的是 &lt;code&gt;execute&lt;/code&gt; 的安全定位，官方写得很清楚：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;&lt;code&gt;execute&lt;/code&gt; is sandboxed, not a boundary.&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;QuickJS 沙箱限制的是资源（CPU、内存、时间）和文件系统访问，不是权限边界。Agent 在这个沙箱里调用的每一个浏览器工具，仍然拥有你借出标签页的全部权限。&lt;strong&gt;沙箱防的是&amp;quot;代码写崩&amp;quot;，不是&amp;quot;代码作恶&amp;quot;。&lt;/strong&gt;&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;三、Handoff：把&amp;quot;人来一下&amp;quot;写进协议&lt;/h2&gt;
-&lt;p&gt;如果只能从 &lt;code&gt;browse&lt;/code&gt; 里挑一个设计来学，我会选 handoff。&lt;/p&gt;
-&lt;p&gt;传统浏览器自动化遇到登录、2FA、支付确认这类步骤，通常有三种处理方式：让脚本 sleep 等人手动操作、把凭据硬编码进脚本、或者直接失败。这三种都很糟：第一种不可观测，第二种不安全，第三种不可用。&lt;/p&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 把它抽象成了一个工具调用：&lt;/p&gt;
-&lt;pre&gt;&lt;code&gt;{ &amp;quot;tool&amp;quot;: &amp;quot;handoff&amp;quot;, &amp;quot;args&amp;quot;: {
-    &amp;quot;tab&amp;quot;: &amp;quot;t_8f3a&amp;quot;,
-    &amp;quot;reason&amp;quot;: &amp;quot;需要输入 GitHub 的一次性验证码&amp;quot;,
-    &amp;quot;timeout_ms&amp;quot;: 300000
-} }
-&lt;/code&gt;&lt;/pre&gt;
-&lt;p&gt;调用之后，扩展会在页面上弹出一个小卡片，显示站点的 origin；工具栏徽章从 &lt;code&gt;RUN&lt;/code&gt; 变成 &lt;code&gt;WAIT&lt;/code&gt;；如果这个 tab 正在录屏，用户会收到系统通知。人完成操作后，点卡片上的 &lt;strong&gt;Continue&lt;/strong&gt;（或工具栏按钮），Agent 的调用返回，任务继续。&lt;/p&gt;
-&lt;p&gt;这里面有几个细节值得展开：&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第一，完成动作必须是&amp;quot;真实点击&amp;quot;。&lt;/strong&gt; 官方明确写了：&amp;quot;Only a real click on the card or the toolbar button finishes a handoff, so a page can&amp;#x27;t fake it.&amp;quot; 这挡住了一类很现实的攻击：恶意页面在自己的 DOM 里伪造一个&amp;quot;继续&amp;quot;按钮，诱导 Agent 或用户点击，从而绕过人工确认。把确认动作放在扩展的 UI 层（isolated world）而不是页面里，是唯一可靠的解法。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第二，handoff 是有状态的，不只是等待。&lt;/strong&gt; 等待期间，Agent 不能操作这个 tab；徽章状态对外可见；超时后调用失败而不是静默挂起。这让&amp;quot;人机协作&amp;quot;变成可观测的状态机，而不是一段黑盒 sleep。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第三，还有一个反向工具 &lt;code&gt;demonstrate&lt;/code&gt;。&lt;/strong&gt; 它请用户演示一遍流程，同时录下操作步骤。这个设计暗示了一个更大的方向：&lt;strong&gt;人类演示正在成为 Agent 的技能获取方式&lt;/strong&gt;。先示范、再回放、最后让 Agent 自己在受控范围内重试——这比写一份自然语言 SOP 可靠得多。&lt;/p&gt;
-&lt;p&gt;从产品角度看，handoff 的价值不只是&amp;quot;解决登录&amp;quot;。它实际上定义了一条&lt;strong&gt;责任分界线&lt;/strong&gt;：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;机器可以做的：读页面、填表单、点按钮、抓数据；&lt;/li&gt;
-&lt;li&gt;只有人能做的：证明&amp;quot;我是我&amp;quot;（2FA）、承担金钱风险（支付）、承担法律风险（签署）、通过人机验证。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;把这条线画清楚，比让 Agent &amp;quot;什么都能干&amp;quot;更有工程价值。因为线上事故往往不是 Agent 不会做，而是它&lt;strong&gt;做了不该它做的事&lt;/strong&gt;。&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;四、安全模型：假设页面会骗你，假设本机会偷你&lt;/h2&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 的 README 里有一句很清醒的话：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;browse drives the browser you&amp;#x27;re signed in to, so it assumes that what an agent reads (a web page, an email) may try to steer it, and that other programs on your computer may try to use the relay.&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;这句话对应两个经典威胁模型：&lt;strong&gt;间接提示注入&lt;/strong&gt;（indirect prompt injection）和&lt;strong&gt;本地端口劫持&lt;/strong&gt;（local port hijacking）。它的防御设计基本围绕这两点展开。&lt;/p&gt;
-&lt;h3&gt;4.1 配对：ECDH + 一次性码 + 扩展 ID 白名单&lt;/h3&gt;
-&lt;p&gt;配对流程是这样的：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;&lt;code&gt;browse pair&lt;/code&gt; 生成一个一次性配对码（&lt;code&gt;XXXX-XXXX&lt;/code&gt;，10 分钟有效）；&lt;/li&gt;
-&lt;li&gt;用户在扩展的 options 页面输入配对码；&lt;/li&gt;
-&lt;li&gt;浏览器和 relay 通过一次 ECDH 密钥协商，各自得到一把随机密钥；&lt;/li&gt;
-&lt;li&gt;此后每次连接，双方都要证明自己持有这把密钥，扩展才会执行命令。&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;关键点在第三步：&lt;strong&gt;配对码和密钥都不在连接上传输&lt;/strong&gt;。即使有人在配对窗口期抓到了配对码，他也拿不到协商出来的密钥。再加上 relay 只接受已发布的扩展 ID（或 &lt;code&gt;OPENCODE_BROWSER_EXTENSION_ORIGINS&lt;/code&gt; 里显式列出的 ID），&amp;quot;先占住 19988 端口冒充 relay&amp;quot;这类攻击就失效了。&lt;/p&gt;
-&lt;p&gt;同时，每个发往 relay 的请求都必须带上 &lt;code&gt;~/.local/share/browse/relay-token&lt;/code&gt; 里的 token（仅当前用户可读），relay 只监听 &lt;code&gt;127.0.0.1&lt;/code&gt;，并拒绝跨站请求和异常的 &lt;code&gt;Host&lt;/code&gt; 头。这是一套相当标准的本地服务防护组合，但很少有工具真的把它做全。&lt;/p&gt;
-&lt;h3&gt;4.2 权限收敛：从&amp;quot;整个浏览器&amp;quot;到&amp;quot;这个 tab 的这几个域名&amp;quot;&lt;/h3&gt;
-&lt;p&gt;真正有意思的是运行时的权限收敛。&lt;code&gt;browse&lt;/code&gt; 在 CDP 层面设了一批&amp;quot;护栏&amp;quot;：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;清除 cookie、缓存、站点数据——拒绝；&lt;/li&gt;
-&lt;li&gt;关闭浏览器、修改站点权限——拒绝；&lt;/li&gt;
-&lt;li&gt;关闭页面按&amp;quot;关闭 target&amp;quot;处理：借出的 tab 是&lt;strong&gt;释放&lt;/strong&gt;，不是关闭；&lt;/li&gt;
-&lt;li&gt;cookie 和 storage 的访问被限制在&lt;strong&gt;该 tab 自己页面的 host&lt;/strong&gt; 上；&lt;/li&gt;
-&lt;li&gt;Agent 不能打开浏览器内部页面、其他扩展、本地文件，也不能把窗口提到你前面；&lt;/li&gt;
-&lt;li&gt;用 &lt;code&gt;allowedOrigins&lt;/code&gt; 打开的 tab 只能去指定站点；&lt;code&gt;readOnly&lt;/code&gt; 的 tab 只能看。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;这套规则的本质是把浏览器的&lt;strong&gt;全局能力&lt;/strong&gt;降级成 tab 的&lt;strong&gt;局部能力&lt;/strong&gt;。它不完美——同源策略内的越权、页面内的 CSRF、OAuth 授权页上的误点，仍然存在——但它把&amp;quot;Agent 一旦被注入就能清空你所有 cookie&amp;quot;这种灾难级后果，压缩到了&amp;quot;它能操作你借给它的那个站点&amp;quot;。&lt;/p&gt;
-&lt;p&gt;这里有个值得记住的原则：&lt;strong&gt;Agent 的权限不应该等于&amp;quot;它能调用的 API 集合&amp;quot;，而应该等于&amp;quot;它当前任务的上下文范围&amp;quot;。&lt;/strong&gt; tab 就是那个上下文范围的最小可表达单位。&lt;/p&gt;
-&lt;h3&gt;4.3 那些&amp;quot;逃生舱&amp;quot;说明了什么&lt;/h3&gt;
-&lt;p&gt;README 里列了一串环境变量逃生舱：允许读写全部 cookie、允许访问全部站点 storage、允许前台窗口、允许 &lt;code&gt;file:&lt;/code&gt; URL、允许更宽的文件根目录、关闭拟人输入……&lt;/p&gt;
-&lt;p&gt;这些开关的存在本身就说明了一件事：&lt;strong&gt;默认配置是保守的，而真实世界总有例外。&lt;/strong&gt; 比如你要让 Agent 处理一个跨多个子域名的后台系统，&lt;code&gt;allowedOrigins&lt;/code&gt; 就不够用；比如你要让它读本地导出的 CSV，就必须放开文件根目录。&lt;/p&gt;
-&lt;p&gt;好的安全设计不是&amp;quot;没有逃生舱&amp;quot;，而是&amp;quot;逃生舱必须显式打开、有明确名字、并且能被审计&amp;quot;。对比之下，很多工具默认给你全量权限，然后在一份没人读的文档里写&amp;quot;请注意安全&amp;quot;。&lt;/p&gt;
-&lt;h3&gt;4.4 拟人输入与&amp;quot;不被发现&amp;quot;的伦理张力&lt;/h3&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 默认开启拟人输入：曲线鼠标轨迹、有节奏的键入、平滑滚动。官方同时很诚实地写了：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;This makes an agent hard to spot, not impossible: the browser shows its &amp;quot;started debugging&amp;quot; bar while the debugger is attached.&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;这段设计有一个绕不开的张力：&lt;strong&gt;拟人化输入让 Agent 更难被风控识别，但也让&amp;quot;机器操作&amp;quot;变得更隐蔽。&lt;/strong&gt; 从用户角度，这提升了自动化成功率；从站点角度，这是在绕过它们的检测。类似地，遇到 Cloudflare、captcha、&amp;quot;access denied&amp;quot; 页面时，&lt;code&gt;browse&lt;/code&gt; 会选择上报并交给人类，而不是尝试破解——这是一条正确的线。&lt;/p&gt;
-&lt;p&gt;我在看这段时想到 MIT Technology Review 最近一篇文章的标题：&lt;em&gt;Building trustworthy AI by fencing it in, not predicting it&lt;/em&gt;（用围栏约束 AI，而不是预测它）。&lt;code&gt;browse&lt;/code&gt; 的安全模型正是这个思路：它不去预测 Agent 会不会被页面骗，而是用 tab 边界、origin 白名单、真实点击确认这些&amp;quot;围栏&amp;quot;把损失限制住。这比在 prompt 里写一百句&amp;quot;不要相信网页内容&amp;quot;有用得多。&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;五、和同类方案比，它到底强在哪&lt;/h2&gt;
-&lt;p&gt;把 &lt;code&gt;browse&lt;/code&gt; 放进 2026 年的浏览器 Agent 版图里，可以看得更清楚。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;对比 Playwright / agent-browser：&lt;/strong&gt; Playwright 是&amp;quot;测试框架&amp;quot;，它的世界观是&amp;quot;每次从零开始、结果可复现&amp;quot;。&lt;code&gt;browse&lt;/code&gt; 是&amp;quot;借用现场&amp;quot;，它的世界观是&amp;quot;复用已有的登录态和浏览器指纹&amp;quot;。这两者不是替代关系：CI 里跑回归用 Playwright，生产里替人办事用 &lt;code&gt;browse&lt;/code&gt;。前者的核心指标是 flakiness，后者的核心指标是任务成功率。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;对比 chrome-devtools-mcp：&lt;/strong&gt; 后者是&amp;quot;给 Agent 一把浏览器调试的瑞士军刀&amp;quot;，强在性能分析、网络调试、DOM 检查，适合开发者排障。&lt;code&gt;browse&lt;/code&gt; 强在&amp;quot;以人为中心的会话管理&amp;quot;：tab 分组、handoff、空闲回收、借出/收回。一个是工程师工具，一个是操作员工具。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;对比 Lightpanda 这类&amp;quot;不渲染&amp;quot;的浏览器：&lt;/strong&gt; Lightpanda 用极低的资源开销换取速度，适合大规模抓取和 Agent 的&amp;quot;读网页&amp;quot;场景。但它没有真实登录态，也不适合需要人类接管的流程。&lt;code&gt;browse&lt;/code&gt; 的资源开销明显更高（一个真实 Chromium + 调试器），换来的是&amp;quot;和在用的浏览器完全一致&amp;quot;。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;对比 ego-lite：&lt;/strong&gt; 两者都讲&amp;quot;共享浏览器&amp;quot;，但 ego-lite 更像一个为 Agent 重新设计的浏览器运行时，&lt;code&gt;browse&lt;/code&gt; 则是&amp;quot;寄生&amp;quot;在你已有的浏览器上，通过扩展做权限收敛。前者的迁移成本高，后者的采用成本低——装个扩展、跑一条安装命令就能用，这对开发者工具的传播至关重要。&lt;/p&gt;
-&lt;p&gt;一个粗略的定位图：&lt;/p&gt;
-&lt;pre&gt;&lt;code&gt;                  真实登录态 / 人类接管
-                          ▲
-                          │
-             browse ●     │     ● ego-lite
-                          │
-   低采用成本 ◄───────────┼───────────► 高控制力
-                          │
-        agent-browser ●   │   ● chrome-devtools-mcp
-                          │
-                          ▼
-                  干净环境 / 可复现
-&lt;/code&gt;&lt;/pre&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 抢到的是一个很甜的位置：&lt;strong&gt;采用成本低 + 真实身份 + tab 级授权&lt;/strong&gt;。这也是它敢在 v0.1.0 就把&amp;quot;30+ MCP 客户端开箱即用&amp;quot;当作卖点的原因——它不想让你改工作流，只想让你在现有工作流里多一个工具。&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;六、给 Agent 工具开发者的五条经验&lt;/h2&gt;
-&lt;p&gt;抛开产品本身，&lt;code&gt;browse&lt;/code&gt; 的工程实现里有几条经验值得所有做 Agent 工具的人抄走。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;1. 句柄要显式，不要依赖隐式状态。&lt;/strong&gt;
-&lt;code&gt;navigate&lt;/code&gt; 返回 tab id，后续调用必须带上。这看起来啰嗦，但它让模型的行为可预测、让并发变得安全、让日志可以按 tab 归因。相比之下，&amp;quot;当前活动页面&amp;quot;这种隐式状态是 Agent 工具里最常见的 bug 来源。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;2. 工具的粒度要匹配客户端的推理能力。&lt;/strong&gt;
-支持 code mode 的客户端给细粒度工具，只做 function calling 的客户端给 &lt;code&gt;execute&lt;/code&gt; 这种&amp;quot;编程入口&amp;quot;。同一个后端，两套工具面，这是 2026 年 MCP 工具设计的基本功。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;3. 把人类介入设计成异步、可观测的状态。&lt;/strong&gt;
-handoff 不是&amp;quot;弹个窗然后阻塞&amp;quot;，它有状态、有超时、有 UI 反馈、有安全校验。任何需要人参与的工作流，都应该按这个标准设计，而不是塞一个 &lt;code&gt;input()&lt;/code&gt; 或 sleep。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;4. 安全边界要写在能力模型里，不要写在提示词里。&lt;/strong&gt;
-&lt;code&gt;allowedOrigins&lt;/code&gt;、&lt;code&gt;readOnly&lt;/code&gt;、CDP 护栏、配对密钥——这些都是&lt;strong&gt;结构性约束&lt;/strong&gt;，模型再聪明也绕不过去。提示词里的&amp;quot;请勿访问其他网站&amp;quot;只是建议。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;5. 资源生命周期要可恢复。&lt;/strong&gt;
-relay 重启后恢复 Agent 的 tab；空闲 tab 自动回收但不影响运行中的任务；更新只在空闲时进行。这些细节决定了工具能不能在真实工作流里长期存活，而不是在 demo 里跑一次就崩。&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;七、风险：当&amp;quot;你的浏览器&amp;quot;变成&amp;quot;Agent 的身份&amp;quot;&lt;/h2&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 把 Agent 的能力边界扩大了一大截，也把风险边界扩大了一截。有几个问题值得任何打算在生产环境使用它的人认真想清楚。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第一，OAuth 的权限坍缩问题。&lt;/strong&gt; 你登录一个 SaaS 时，授权范围是那个应用；但当你把 tab 借给 Agent 时，Agent 继承的是&lt;strong&gt;你在这个站点上的全部权限&lt;/strong&gt;。它不只能读，还能改、能删、能以你的名义发消息。OAuth 的 scope 机制在这里完全失效，因为浏览器不知道&amp;quot;这个操作是代表用户还是代表 Agent&amp;quot;。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第二，数据外流的路径变短了。&lt;/strong&gt; Agent 读到的页面内容会进入模型上下文，而模型调用通常发往第三方 API。也就是说，你借出一个内含客户数据的后台 tab，等于把那份数据送进了模型提供商的服务器。&lt;code&gt;browse&lt;/code&gt; 的隐私政策说&amp;quot;除了 Agent 发给模型提供商的内容，一切都不离开你的电脑&amp;quot;——这句话是对的，但它也恰好点出了最大的那个出口。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第三，审计与合规。&lt;/strong&gt; 企业环境里，&amp;quot;一个扩展拥有 &lt;code&gt;debugger&lt;/code&gt;、&lt;code&gt;tabs&lt;/code&gt;、&lt;code&gt;tabGroups&lt;/code&gt;、&lt;code&gt;scripting&lt;/code&gt;、&lt;code&gt;webNavigation&lt;/code&gt;、&lt;code&gt;notifications&lt;/code&gt; 和全站点访问权限&amp;quot;是很难通过安全评审的。&lt;code&gt;browse&lt;/code&gt; 目前没有内建的审计日志、DLP 钩子、企业策略下发（比如强制 &lt;code&gt;allowedOrigins&lt;/code&gt; 白名单、禁用 &lt;code&gt;eval&lt;/code&gt;、禁止录屏）。这些能力迟早会有，但在那之前，它更像是个人开发者的效率工具，而不是企业级基础设施。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第四，多 Agent 并发的资源竞争。&lt;/strong&gt; 当一个 tab 被多个 Agent 或多个任务同时操作时，页面状态会互相干扰。&lt;code&gt;browse&lt;/code&gt; 用 tab 隔离解决了大部分问题，但同一个站点的多个 tab 仍然共享 cookie、localStorage 和服务端会话。在电商、金融这类有状态站点上，并发操作可能触发风控或数据竞争。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;第五，扩展本身的供应链风险。&lt;/strong&gt; 扩展通过 Chrome Web Store 分发，自动更新；relay 二进制也从发布服务自动更新。这条链路一旦被攻破，攻击者拿到的是&amp;quot;你所有已登录站点的操作权&amp;quot;。官方做了 SHA-256 校验和签名验证，但这仍然是一条需要信任的高度集中化链路。&lt;/p&gt;
-&lt;p&gt;这些问题不是 &lt;code&gt;browse&lt;/code&gt; 独有的，而是&amp;quot;会话借用&amp;quot;这条路线的固有代价。选择它，就要接受&amp;quot;便利性与攻击面成正比&amp;quot;这个事实。&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2&gt;八、结论：浏览器正在成为 Agent 的能力层&lt;/h2&gt;
-&lt;p&gt;回到最初的观察。2026 年的 Agent 竞争，已经从&amp;quot;模型能不能推理&amp;quot;转向&amp;quot;Agent 能不能&lt;strong&gt;办事&lt;/strong&gt;&amp;quot;。而办事的前提，是它能进入那些有身份、有权限、有历史状态的系统。&lt;/p&gt;
-&lt;p&gt;&lt;code&gt;browse&lt;/code&gt; 给出的答案是：不要去重建身份，去&lt;strong&gt;借用&lt;/strong&gt;身份；不要给 Agent 一个全新的浏览器，给它一个&lt;strong&gt;受控的窗口&lt;/strong&gt;；不要让 Agent 假装是人，在它做不到的地方&lt;strong&gt;把人请回来&lt;/strong&gt;。&lt;/p&gt;
-&lt;p&gt;这三个选择，分别对应三个工程判断：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;&lt;strong&gt;会话比凭据更容易管理。&lt;/strong&gt; 复制 cookie 会过期、会失效、会泄露；借用一个活着的会话，身份始终由人来持有。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;权限的最小单位是上下文，不是 API。&lt;/strong&gt; tab 是 Agent 任务上下文的最小可表达单位，比&amp;quot;整个浏览器&amp;quot;精确得多。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;人机协作需要协议，不需要弹窗。&lt;/strong&gt; handoff 把&amp;quot;人来一下&amp;quot;变成了可观测、可超时、可审计的状态转移。&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;v0.1.0 还很早期：689 星、28 个 open issue、企业能力缺失、扩展权限过宽。但它指出的方向是清晰的——&lt;strong&gt;浏览器正在从一个&amp;quot;人类使用的应用&amp;quot;，变成&amp;quot;Agent 调用的能力层&amp;quot;&lt;/strong&gt;。而在这个转变里，最重要的设计问题不是&amp;quot;Agent 能做什么&amp;quot;，而是&amp;quot;Agent 被允许做什么，以及谁在什么时候可以收回权限&amp;quot;。&lt;/p&gt;
-&lt;p&gt;下一个值得观察的信号，是 Chrome 官方会不会推出类似的原生能力（比如更细粒度的调试授权、Agent 专用 profile），以及企业浏览器管理方案（MDM、扩展白名单、DLP）会不会把这类工具纳入治理范围。如果这两件事发生，2027 年的浏览器 Agent 市场会重新洗牌。&lt;/p&gt;
-&lt;p&gt;在那之前，&lt;code&gt;browse&lt;/code&gt; 是一个很好的样本：它用不到 5MB 的代码，把&amp;quot;身份借用&amp;quot;这件事的工程细节和安全边界，几乎完整地演示了一遍。&lt;/p&gt;
-&lt;hr&gt;
-&lt;p&gt;&lt;strong&gt;参考链接&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;OpenCode Browse 产品页：https://opencode.ai/product/browse&lt;/li&gt;
-&lt;li&gt;源码仓库：https://github.com/anomalyco/browse&lt;/li&gt;
-&lt;li&gt;v0.1.0 Release Notes：https://github.com/anomalyco/browse/releases/tag/v0.1.0&lt;/li&gt;
-&lt;li&gt;Hacker News 首页讨论（2026-11-16，标题 &lt;em&gt;OpenCode Browse&lt;/em&gt;）：https://hn.algolia.com/?q=OpenCode%20Browse&lt;/li&gt;
-&lt;li&gt;MIT Technology Review, &lt;em&gt;Building trustworthy AI by fencing it in, not predicting it&lt;/em&gt;：https://www.technologyreview.com/&lt;/li&gt;
-&lt;/ul&gt;</content>
   </entry>
 </feed>
